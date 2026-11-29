@@ -60,8 +60,9 @@ def main():
                 )
                 common.ods_realtime_push_df(df_details, ODS_PUSH_URL_DETAILS_TEST)
                 common.ods_realtime_push_df(df_kennz, ODS_PUSH_URL_KENNZ_TEST)
-                what_changed = publish_datasets(details_changed, kennz_changed, what_changed=what_changed)
-                what_changed["privacy_warnings"].extend(privacy_warnings)
+                what_changed = publish_datasets(
+                    details_changed, kennz_changed, what_changed=what_changed, is_public=make_live_public
+                )
                 for file in active_files:
                     ct.update_hash_file(os.path.join("data", file))
 
@@ -69,8 +70,11 @@ def main():
                     what_changed = make_datasets_public(active_files, what_changed)
                     common.ods_realtime_push_df(df_details, ODS_PUSH_URL_DETAILS_PUBLIC)
                     common.ods_realtime_push_df(df_kennz, ODS_PUSH_URL_KENNZ_PUBLIC)
-                if data_files_changed or len(what_changed["privacy_warnings"]) > 0:
+                if len(what_changed["updated_ods_datasets"]) > 0:
+                    what_changed["privacy_warnings"].extend(privacy_warnings)
                     send_update_email(what_changed)
+                else:
+                    logging.info("No changes in the output datasets, no email sent.")
 
     elif active_active_size == 0:
         logging.info("No active Abstimmung, nothing to do for the moment. ")
@@ -157,18 +161,22 @@ def make_datasets_public(active_files, what_changed):
     if len(vorlage_in_filename) == 0:
         for ods_id in ["100345", "100346"]:
             policy_changed, r = common.ods_set_general_access_policy(ods_id, False)
-            if policy_changed:
+            if policy_changed and ods_id not in what_changed["updated_ods_datasets"]:
                 what_changed["updated_ods_datasets"].append(ods_id)
     return what_changed
 
 
-def publish_datasets(details_changed, kennz_changed, what_changed):
-    if kennz_changed:
-        logging.info("Kennzahlen have changed, pushing data to the test dataset...")
-        what_changed["updated_ods_datasets"].append("100343")
+def publish_datasets(details_changed, kennz_changed, what_changed, is_public=False):
     if details_changed:
         logging.info("Details have changed, pushing data to the test dataset...")
+        what_changed["updated_ods_datasets"].append("100343")
+        if is_public:
+            what_changed["updated_ods_datasets"].append("100345")
+    if kennz_changed:
+        logging.info("Kennzahlen have changed, pushing data to the test dataset...")
         what_changed["updated_ods_datasets"].append("100344")
+        if is_public:
+            what_changed["updated_ods_datasets"].append("100346")
     return what_changed
 
 
@@ -188,7 +196,7 @@ def calculate_and_upload(active_files):
 
 
 def have_data_files_changed(active_files):
-    data_files_changed = True
+    data_files_changed = False
     for file in active_files:
         if ct.has_changed(os.path.join("data", file)):
             data_files_changed = True
@@ -220,6 +228,7 @@ def upload_ftp_if_changed(df, file_name):
     has_changed = ct.has_changed(file_name)
     if has_changed:
         common.upload_ftp(file_name, remote_path="wahlen_abstimmungen/abstimmungen")
+        ct.update_hash_file(file_name)
     return has_changed
 
 
