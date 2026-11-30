@@ -63,10 +63,11 @@ COLUMNS_RESULTS = [
     "gege_oga_anz",
     "sti_oga_anz",
 ]
-COLUMNS_DETAILS = COLUMNS_VORLAGE + ["wahllok_id", "wahllok_name", "result_art", "stimmr_anz"] + COLUMNS_RESULTS
+COLUMNS_DETAILS = COLUMNS_VORLAGE + ["wahllok_id", "wahllok_name", "id", "result_art", "stimmr_anz"] + COLUMNS_RESULTS
 COLUMNS_KENNZ = (
     COLUMNS_VORLAGE
     + [
+        "id",
         "result_art",
         "stimmber_anz",
         "stimmber_anz_m",
@@ -116,6 +117,18 @@ def standardize_columns(df, columns):
             values = pd.to_numeric(df_std[col], errors="coerce")
             if values.dropna().mod(1).eq(0).all():
                 df_std[col] = values.round().astype("Int64")
+    if "id" in df_std.columns:
+        if "wahllok_id" in df_std.columns:
+            location_id = df_std["wahllok_id"].astype("string")
+        else:
+            location_id = df_std["gemein_id"].astype("string").str.zfill(2)
+        df_std["id"] = (
+            df_std["abst_datum"].astype("string")
+            + "_"
+            + df_std["abst_id"].astype("string").str.zfill(2)
+            + "_"
+            + location_id
+        )
     return df_std
 
 
