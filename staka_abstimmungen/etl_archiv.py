@@ -17,6 +17,7 @@ from etl import (
     FTP_DIR_KENNZ_TEST,
     write_csv,
 )
+from etl_details import merge_zero_urnen
 
 # ====== Config ======
 IN_DIR = os.path.join("data", "github_2015-2020")
@@ -435,6 +436,7 @@ def parse_kennzahlen_block(lines):
 # ====== Main ETL ======
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
+    merged_urnen = []
 
     # Wahllokale mapping for Details id
     df_wahllok = None
@@ -860,13 +862,14 @@ def main():
 
         out_det = os.path.join(OUT_DIR, f"Abstimmungen_Details_{date_key}.csv")
         out_ken = os.path.join(OUT_DIR, f"Abstimmungen_{date_key}.csv")
-        write_csv(df_det, out_det, COLUMNS_DETAILS)
+        write_csv(merge_zero_urnen(df_det, merged_urnen), out_det, COLUMNS_DETAILS)
         write_csv(df_ken, out_ken, COLUMNS_KENNZ)
         print(f"Wrote:\n  {out_det}\n  {out_ken}")
         for remote_path in [FTP_DIR_DETAILS_TEST, FTP_DIR_DETAILS_PUBLIC]:
             common.upload_ftp(out_det, remote_path=remote_path)
         for remote_path in [FTP_DIR_KENNZ_TEST, FTP_DIR_KENNZ_PUBLIC]:
             common.upload_ftp(out_ken, remote_path=remote_path)
+    return merged_urnen
 
 
 if __name__ == "__main__":

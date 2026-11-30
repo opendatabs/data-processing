@@ -19,6 +19,7 @@ from etl_details import (
 from etl_details import (
     calculate_details,
     detect_physical_urne_warnings,
+    merge_zero_urnen,
 )
 from etl_kennzahlen import apply_vote_consistency_rules as apply_kennzahlen_vote_consistency_rules
 from etl_kennzahlen import calculate_kennzahlen
@@ -127,8 +128,8 @@ def main(archive=False):
     if archive:
         import etl_archiv
 
-        etl_archiv.main()
-        push_past_abstimmungen_to_ods()
+        merged_urnen = etl_archiv.main()
+        push_past_abstimmungen_to_ods(merged_urnen)
         return
     logging.info("Reading control.csv...")
     df = pd.read_csv(
@@ -138,7 +139,12 @@ def main(archive=False):
     )
     active_abst = df.query("Active == True").copy(deep=True)
     active_active_size = active_abst.Active.size
-    what_changed = {"updated_ods_datasets": [], "send_update_email": False, "privacy_warnings": []}
+    what_changed = {
+        "updated_ods_datasets": [],
+        "send_update_email": False,
+        "privacy_warnings": [],
+        "merged_urnen": [],
+    }
     if active_active_size == 1:
         abst_date = active_abst.Abstimmungs_datum[0]
         logging.info(f"Processing Abstimmung for date {abst_date}...")
@@ -150,7 +156,7 @@ def main(archive=False):
             logging.info(f"Have the data files changed? {data_files_changed}. ")
             logging.info(f"Is it time to make live datasets public? {make_live_public}. ")
             if data_files_changed or make_live_public:
-                details_file, kennz_file, privacy_warnings = calculate_and_export(active_files)
+                details_file, kennz_file, privacy_warnings, merged_urnen = calculate_and_export(active_files)
                 if upload_ftp_if_changed(details_file, FTP_DIR_DETAILS_TEST, HASH_DIR_TEST):
                     add_updated_dataset(what_changed, "100343")
                 if upload_ftp_if_changed(kennz_file, FTP_DIR_KENNZ_TEST, HASH_DIR_TEST):
@@ -165,7 +171,10 @@ def main(archive=False):
                     if upload_ftp_if_changed(kennz_file, FTP_DIR_KENNZ_PUBLIC, HASH_DIR_PUBLIC):
                         add_updated_dataset(what_changed, "100346")
                 if len(what_changed["updated_ods_datasets"]) > 0:
+                    for ods_id in what_changed["updated_ods_datasets"]:
+                        common.publish_ods_dataset_by_id(ods_id)
                     what_changed["privacy_warnings"].extend(privacy_warnings)
+                    what_changed["merged_urnen"].extend(merged_urnen)
                     send_update_email(what_changed)
                 else:
                     logging.info("No changes in the output datasets, no email sent.")
@@ -177,7 +186,8 @@ def main(archive=False):
     logging.info("Job Successful!")
 
 
-def push_past_abstimmungen_to_ods():
+def push_past_abstimmungen_to_ods(merged_urnen=None):
+    merged_urnen = list(merged_urnen or [])
     path_data_processing_output = os.path.join("data", "data-processing-output")
     files_details = glob.glob(os.path.join(path_data_processing_output, "Abstimmungen_Details_??????????.csv"))
     files_details = filter_files_by_date(files_details)
@@ -190,6 +200,7 @@ def push_past_abstimmungen_to_ods():
             df_details = read_csv_internal(file)
             has_counterproposal = "Sti_Gegenvorschlag_Anz" in df_details.columns
             apply_details_vote_consistency_rules(df_details, has_counterproposal=has_counterproposal)
+            df_details = merge_zero_urnen(df_details, merged_urnen)
             privacy_warnings.extend(detect_physical_urne_warnings(df_details))
             tmp_file = os.path.join(tmp_dir, os.path.basename(file))
             write_csv(df_details, tmp_file, COLUMNS_DETAILS)
@@ -205,11 +216,15 @@ def push_past_abstimmungen_to_ods():
             common.upload_ftp(tmp_file, remote_path=FTP_DIR_KENNZ_TEST)
             if parse_date_from_filename(file) < today:
                 common.upload_ftp(tmp_file, remote_path=FTP_DIR_KENNZ_PUBLIC)
+    ods_ids = ["100343", "100344", "100345", "100346"]
+    for ods_id in ods_ids:
+        common.publish_ods_dataset_by_id(ods_id)
     send_update_email(
         {
-            "updated_ods_datasets": ["100343", "100344", "100345", "100346"],
+            "updated_ods_datasets": ods_ids,
             "send_update_email": False,
             "privacy_warnings": privacy_warnings,
+            "merged_urnen": merged_urnen,
         }
     )
 
@@ -229,13 +244,28 @@ def filter_files_by_date(files):
     return [file for file in files if parse_date_from_filename(file) and parse_date_from_filename(file) <= today]
 
 
+def format_count(value):
+    number = pd.to_numeric(value, errors="coerce")
+    return str(int(number)) if pd.notna(number) and float(number).is_integer() else str(value)
+
+
 def send_update_email(what_changed):
     text = ""
     if len(what_changed["updated_ods_datasets"]) > 0:
         what_changed["send_update_email"] = True
-        text += "Updated ODS Datasets: \n"
+        text += "Updated Huwise Datasets: \n"
         for ods_id in what_changed["updated_ods_datasets"]:
             text += f"- {ods_id}: https://data.bs.ch/explore/dataset/{ods_id} \n"
+    merged_urnen = what_changed.get("merged_urnen", [])
+    if len(merged_urnen) > 0:
+        text += "\nMerged polling places (physical polling place with Ja=0 or Nein=0): \n"
+        for merge in merged_urnen:
+            text += (
+                f"- {merge['Abst_Datum']} | {merge['Abst_Titel']} | {merge['Zero_Wahllok_name']} "
+                f"(Ja={format_count(merge['Ja_Anz'])}, Nein={format_count(merge['Nein_Anz'])}) "
+                f"merged with {merge['Target_Wahllok_name']} "
+                f"-> {merge['New_Wahllok_name']}\n"
+            )
     privacy_warnings = what_changed.get("privacy_warnings", [])
     if len(privacy_warnings) > 0:
         what_changed["send_update_email"] = True
@@ -249,7 +279,7 @@ def send_update_email(what_changed):
     if what_changed["send_update_email"]:
         text += "\n\nKind regards, \nYour automated Open Data Basel-Stadt Python Job"
         msg = common.email_message(
-            subject="Abstimmungen: Updates have been automatically pushed to ODS",
+            subject="Abstimmungen: Updates have been automatically pushed to Huwise",
             text=text,
         )
         host = EMAIL_SERVER
@@ -280,7 +310,9 @@ def add_updated_dataset(what_changed, ods_id):
 
 
 def calculate_and_export(active_files):
-    details_abst_date, df_details, privacy_warnings = calculate_details(active_files, return_warnings=True)
+    details_abst_date, df_details, privacy_warnings, merged_urnen = calculate_details(
+        active_files, return_warnings=True
+    )
     details_file = os.path.join("data", "data-processing-output", f"Abstimmungen_Details_{details_abst_date}.csv")
     print(f"Exporting to {details_file}...")
     write_csv(df_details, details_file, COLUMNS_DETAILS)
@@ -289,7 +321,7 @@ def calculate_and_export(active_files):
     kennz_file = os.path.join("data", "data-processing-output", f"Abstimmungen_{kennz_abst_date}.csv")
     print(f"Exporting to {kennz_file}...")
     write_csv(df_kennz, kennz_file, COLUMNS_KENNZ)
-    return details_file, kennz_file, privacy_warnings
+    return details_file, kennz_file, privacy_warnings, merged_urnen
 
 
 def have_data_files_changed(active_files):
