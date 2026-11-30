@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import smtplib
+import sys
 import tempfile
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -34,10 +35,12 @@ HASH_DIR_TEST = os.path.join("change_tracking", "test")
 HASH_DIR_PUBLIC = os.path.join("change_tracking", "public")
 
 
-def main():
-    push_past_abstimmungen = False
-    logging.info(f"Pushing abstimmungen from the past to ods? {push_past_abstimmungen}")
-    if push_past_abstimmungen:
+def main(archive=False):
+    logging.info(f"Uploading all past Abstimmungen to the FTP folders? {archive}")
+    if archive:
+        import etl_archiv
+
+        etl_archiv.main()
         push_past_abstimmungen_to_ods()
         return
     logging.info("Reading control.csv...")
@@ -94,6 +97,7 @@ def push_past_abstimmungen_to_ods():
     files_kennz = glob.glob(os.path.join(path_data_processing_output, "Abstimmungen_??????????.csv"))
     files_kennz = filter_files_by_date(files_kennz)
     privacy_warnings = []
+    today = datetime.now().date()
     with tempfile.TemporaryDirectory() as tmp_dir:
         for file in files_details:
             df_details = pd.read_csv(file)
@@ -103,6 +107,8 @@ def push_past_abstimmungen_to_ods():
             tmp_file = os.path.join(tmp_dir, os.path.basename(file))
             df_details.to_csv(tmp_file, index=False)
             common.upload_ftp(tmp_file, remote_path=FTP_DIR_DETAILS_TEST)
+            if parse_date_from_filename(file) < today:
+                common.upload_ftp(tmp_file, remote_path=FTP_DIR_DETAILS_PUBLIC)
         for file in files_kennz:
             df_kennz = pd.read_csv(file)
             has_counterproposal = "Sti_Gegenvorschlag_Anz" in df_kennz.columns
@@ -110,7 +116,15 @@ def push_past_abstimmungen_to_ods():
             tmp_file = os.path.join(tmp_dir, os.path.basename(file))
             df_kennz.to_csv(tmp_file, index=False)
             common.upload_ftp(tmp_file, remote_path=FTP_DIR_KENNZ_TEST)
-    send_update_email({"updated_ods_datasets": [], "send_update_email": False, "privacy_warnings": privacy_warnings})
+            if parse_date_from_filename(file) < today:
+                common.upload_ftp(tmp_file, remote_path=FTP_DIR_KENNZ_PUBLIC)
+    send_update_email(
+        {
+            "updated_ods_datasets": ["100343", "100344", "100345", "100346"],
+            "send_update_email": False,
+            "privacy_warnings": privacy_warnings,
+        }
+    )
 
 
 def parse_date_from_filename(filename):
@@ -239,4 +253,4 @@ def get_latest_data_files():
 
 if __name__ == "__main__":
     print(f"Executing {__file__}...")
-    main()
+    main(archive="--archive" in sys.argv)
