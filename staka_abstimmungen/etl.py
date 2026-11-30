@@ -34,6 +34,93 @@ FTP_DIR_KENNZ_PUBLIC = f"{FTP_BASE_PATH}/100346_abstimmungen_kennzahlen"
 HASH_DIR_TEST = os.path.join("change_tracking", "test")
 HASH_DIR_PUBLIC = os.path.join("change_tracking", "public")
 
+COLUMNS_VORLAGE = [
+    "abst_datum",
+    "abst_id",
+    "abst_titel",
+    "abst_id_titel",
+    "abst_art",
+    "gemein_id",
+    "gemein_name",
+]
+COLUMNS_RESULTS = [
+    "eingel_anz",
+    "leer_anz",
+    "unguelt_anz",
+    "guelt_anz",
+    "ja_anz",
+    "nein_anz",
+    "anteil_ja_stimmen",
+    "abst_typ",
+    "gege_ja_anz",
+    "gege_nein_anz",
+    "sti_initiative_anz",
+    "sti_gegenvorschlag_anz",
+    "gege_anteil_ja_stimmen",
+    "sti_anteil_init_stimmen",
+    "init_oga_anz",
+    "gege_oga_anz",
+    "sti_oga_anz",
+]
+COLUMNS_DETAILS = COLUMNS_VORLAGE + ["wahllok_id", "wahllok_name", "result_art", "stimmr_anz"] + COLUMNS_RESULTS
+COLUMNS_KENNZ = (
+    COLUMNS_VORLAGE
+    + [
+        "result_art",
+        "stimmber_anz",
+        "stimmber_anz_m",
+        "stimmber_anz_f",
+        "stimmr_anz",
+        "durchschn_stimmbet_pro_abst_art",
+        "durchschn_briefl_ant_pro_abst_art",
+        "anz_elektr_pro_abst_art",
+    ]
+    + COLUMNS_RESULTS
+)
+
+
+INTERNAL_COLUMN_NAMES = {
+    name.lower(): name
+    for name in [
+        "Abst_Datum",
+        "Abst_Titel",
+        "Wahllok_name",
+        "Guelt_Anz",
+        "Ja_Anz",
+        "Nein_Anz",
+        "Gege_Ja_Anz",
+        "Gege_Nein_Anz",
+        "Sti_Initiative_Anz",
+        "Sti_Gegenvorschlag_Anz",
+        "gege_anteil_ja_Stimmen",
+    ]
+}
+
+
+def read_csv_internal(file_name):
+    return pd.read_csv(file_name).rename(columns=lambda c: INTERNAL_COLUMN_NAMES.get(c, c))
+
+
+def standardize_columns(df, columns):
+    merged = {}
+    for col in df.columns:
+        key = col.lower()
+        merged[key] = df[col] if key not in merged else merged[key].combine_first(df[col])
+    df_std = pd.DataFrame(merged, index=df.index).reindex(columns=columns)
+    if "abst_id_titel" in df_std.columns:
+        id_titel = df_std["abst_id"].astype("string") + ": " + df_std["abst_titel"].astype("string")
+        df_std["abst_id_titel"] = df_std["abst_id_titel"].fillna(id_titel)
+    for col in df_std.columns:
+        if col.endswith("_anz") or col.endswith("_id"):
+            values = pd.to_numeric(df_std[col], errors="coerce")
+            if values.dropna().mod(1).eq(0).all():
+                df_std[col] = values.round().astype("Int64")
+    return df_std
+
+
+def write_csv(df, file_name, columns):
+    standardize_columns(df, columns).to_csv(file_name, index=False, encoding="utf-8", sep=",")
+
 
 def main(archive=False):
     logging.info(f"Uploading all past Abstimmungen to the FTP folders? {archive}")
@@ -100,21 +187,21 @@ def push_past_abstimmungen_to_ods():
     today = datetime.now().date()
     with tempfile.TemporaryDirectory() as tmp_dir:
         for file in files_details:
-            df_details = pd.read_csv(file)
+            df_details = read_csv_internal(file)
             has_counterproposal = "Sti_Gegenvorschlag_Anz" in df_details.columns
             apply_details_vote_consistency_rules(df_details, has_counterproposal=has_counterproposal)
             privacy_warnings.extend(detect_physical_urne_warnings(df_details))
             tmp_file = os.path.join(tmp_dir, os.path.basename(file))
-            df_details.to_csv(tmp_file, index=False)
+            write_csv(df_details, tmp_file, COLUMNS_DETAILS)
             common.upload_ftp(tmp_file, remote_path=FTP_DIR_DETAILS_TEST)
             if parse_date_from_filename(file) < today:
                 common.upload_ftp(tmp_file, remote_path=FTP_DIR_DETAILS_PUBLIC)
         for file in files_kennz:
-            df_kennz = pd.read_csv(file)
+            df_kennz = read_csv_internal(file)
             has_counterproposal = "Sti_Gegenvorschlag_Anz" in df_kennz.columns
             apply_kennzahlen_vote_consistency_rules(df_kennz, has_counterproposal=has_counterproposal)
             tmp_file = os.path.join(tmp_dir, os.path.basename(file))
-            df_kennz.to_csv(tmp_file, index=False)
+            write_csv(df_kennz, tmp_file, COLUMNS_KENNZ)
             common.upload_ftp(tmp_file, remote_path=FTP_DIR_KENNZ_TEST)
             if parse_date_from_filename(file) < today:
                 common.upload_ftp(tmp_file, remote_path=FTP_DIR_KENNZ_PUBLIC)
@@ -196,12 +283,12 @@ def calculate_and_export(active_files):
     details_abst_date, df_details, privacy_warnings = calculate_details(active_files, return_warnings=True)
     details_file = os.path.join("data", "data-processing-output", f"Abstimmungen_Details_{details_abst_date}.csv")
     print(f"Exporting to {details_file}...")
-    df_details.to_csv(details_file, index=False)
+    write_csv(df_details, details_file, COLUMNS_DETAILS)
 
     kennz_abst_date, df_kennz = calculate_kennzahlen(active_files)
     kennz_file = os.path.join("data", "data-processing-output", f"Abstimmungen_{kennz_abst_date}.csv")
     print(f"Exporting to {kennz_file}...")
-    df_kennz.to_csv(kennz_file, index=False)
+    write_csv(df_kennz, kennz_file, COLUMNS_KENNZ)
     return details_file, kennz_file, privacy_warnings
 
 
