@@ -26,10 +26,10 @@ from etl_kennzahlen import calculate_kennzahlen
 load_dotenv()
 
 FTP_BASE_PATH = "wahlen_abstimmungen"
-FTP_DIR_DETAILS_TEST = f"{FTP_BASE_PATH}/100343_details_test"
-FTP_DIR_KENNZ_TEST = f"{FTP_BASE_PATH}/100344_kennzahlen_test"
-FTP_DIR_DETAILS_PUBLIC = f"{FTP_BASE_PATH}/100345_details"
-FTP_DIR_KENNZ_PUBLIC = f"{FTP_BASE_PATH}/100346_kennzahlen"
+FTP_DIR_DETAILS_TEST = f"{FTP_BASE_PATH}/100343_abstimmungen_details_test"
+FTP_DIR_KENNZ_TEST = f"{FTP_BASE_PATH}/100344_abstimmungen_kennzahlen_test"
+FTP_DIR_DETAILS_PUBLIC = f"{FTP_BASE_PATH}/100345_abstimmungen_details"
+FTP_DIR_KENNZ_PUBLIC = f"{FTP_BASE_PATH}/100346_abstimmungen_kennzahlen"
 
 HASH_DIR_TEST = os.path.join("change_tracking", "test")
 HASH_DIR_PUBLIC = os.path.join("change_tracking", "public")

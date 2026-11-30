@@ -12,11 +12,11 @@
   - If it is time to do something, the job checks if new data files have been received on the server. 
   - If new data is found, two separate csv files are calculated: 'Abstimmungen_Details_YYYY-MM-DD.csv' and 'Abstimmungen_YYYY-MM-DD.csv'
   - Changed files are uploaded to the FTP folders of the test datasets:
-    - `wahlen_abstimmungen/100343_details_test` → https://data.bs.ch/explore/dataset/100343/
-    - `wahlen_abstimmungen/100344_kennzahlen_test` → https://data.bs.ch/explore/dataset/100344/
+    - `wahlen_abstimmungen/100343_abstimmungen_details_test` → https://data.bs.ch/explore/dataset/100343/
+    - `wahlen_abstimmungen/100344_abstimmungen_kennzahlen_test` → https://data.bs.ch/explore/dataset/100344/
   - If the timestamp set in parameter `Embargo` has passed, the files are additionally uploaded to the FTP folders of the live datasets:
-    - `wahlen_abstimmungen/100345_details` → https://data.bs.ch/explore/dataset/100345/
-    - `wahlen_abstimmungen/100346_kennzahlen` → https://data.bs.ch/explore/dataset/100346/
+    - `wahlen_abstimmungen/100345_abstimmungen_details` → https://data.bs.ch/explore/dataset/100345/
+    - `wahlen_abstimmungen/100346_abstimmungen_kennzahlen` → https://data.bs.ch/explore/dataset/100346/
   - An email is sent only if at least one dataset was updated.
 - etl_archiv.py processes the archived files from 2015–2020 and uploads them to all four FTP folders.
   
