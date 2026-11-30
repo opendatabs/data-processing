@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import smtplib
+import tempfile
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -23,10 +24,14 @@ from etl_kennzahlen import calculate_kennzahlen
 
 load_dotenv()
 
-ODS_PUSH_URL_DETAILS_TEST = os.getenv("ODS_PUSH_URL_100343")
-ODS_PUSH_URL_KENNZ_TEST = os.getenv("ODS_PUSH_URL_100344")
-ODS_PUSH_URL_DETAILS_PUBLIC = os.getenv("ODS_PUSH_URL_100345")
-ODS_PUSH_URL_KENNZ_PUBLIC = os.getenv("ODS_PUSH_URL_100346")
+FTP_BASE_PATH = "wahlen_abstimmungen"
+FTP_DIR_DETAILS_TEST = f"{FTP_BASE_PATH}/100343_details_test"
+FTP_DIR_KENNZ_TEST = f"{FTP_BASE_PATH}/100344_kennzahlen_test"
+FTP_DIR_DETAILS_PUBLIC = f"{FTP_BASE_PATH}/100345_details"
+FTP_DIR_KENNZ_PUBLIC = f"{FTP_BASE_PATH}/100346_kennzahlen"
+
+HASH_DIR_TEST = os.path.join("change_tracking", "test")
+HASH_DIR_PUBLIC = os.path.join("change_tracking", "public")
 
 
 def main():
@@ -55,21 +60,20 @@ def main():
             logging.info(f"Have the data files changed? {data_files_changed}. ")
             logging.info(f"Is it time to make live datasets public? {make_live_public}. ")
             if data_files_changed or make_live_public:
-                df_details, details_changed, df_kennz, kennz_changed, privacy_warnings = calculate_and_upload(
-                    active_files
-                )
-                common.ods_realtime_push_df(df_details, ODS_PUSH_URL_DETAILS_TEST)
-                common.ods_realtime_push_df(df_kennz, ODS_PUSH_URL_KENNZ_TEST)
-                what_changed = publish_datasets(
-                    details_changed, kennz_changed, what_changed=what_changed, is_public=make_live_public
-                )
+                details_file, kennz_file, privacy_warnings = calculate_and_export(active_files)
+                if upload_ftp_if_changed(details_file, FTP_DIR_DETAILS_TEST, HASH_DIR_TEST):
+                    add_updated_dataset(what_changed, "100343")
+                if upload_ftp_if_changed(kennz_file, FTP_DIR_KENNZ_TEST, HASH_DIR_TEST):
+                    add_updated_dataset(what_changed, "100344")
                 for file in active_files:
                     ct.update_hash_file(os.path.join("data", file))
 
                 if make_live_public:
                     what_changed = make_datasets_public(active_files, what_changed)
-                    common.ods_realtime_push_df(df_details, ODS_PUSH_URL_DETAILS_PUBLIC)
-                    common.ods_realtime_push_df(df_kennz, ODS_PUSH_URL_KENNZ_PUBLIC)
+                    if upload_ftp_if_changed(details_file, FTP_DIR_DETAILS_PUBLIC, HASH_DIR_PUBLIC):
+                        add_updated_dataset(what_changed, "100345")
+                    if upload_ftp_if_changed(kennz_file, FTP_DIR_KENNZ_PUBLIC, HASH_DIR_PUBLIC):
+                        add_updated_dataset(what_changed, "100346")
                 if len(what_changed["updated_ods_datasets"]) > 0:
                     what_changed["privacy_warnings"].extend(privacy_warnings)
                     send_update_email(what_changed)
@@ -90,19 +94,22 @@ def push_past_abstimmungen_to_ods():
     files_kennz = glob.glob(os.path.join(path_data_processing_output, "Abstimmungen_??????????.csv"))
     files_kennz = filter_files_by_date(files_kennz)
     privacy_warnings = []
-    for file in files_details:
-        df_details = pd.read_csv(file)
-        has_counterproposal = "Sti_Gegenvorschlag_Anz" in df_details.columns
-        apply_details_vote_consistency_rules(df_details, has_counterproposal=has_counterproposal)
-        privacy_warnings.extend(detect_physical_urne_warnings(df_details))
-        common.ods_realtime_push_df(df_details, ODS_PUSH_URL_DETAILS_TEST)
-        # common.ods_realtime_push_df(df_details, ODS_PUSH_URL_DETAILS_PUBLIC)
-    for file in files_kennz:
-        df_kennz = pd.read_csv(file)
-        has_counterproposal = "Sti_Gegenvorschlag_Anz" in df_kennz.columns
-        apply_kennzahlen_vote_consistency_rules(df_kennz, has_counterproposal=has_counterproposal)
-        common.ods_realtime_push_df(df_kennz, ODS_PUSH_URL_KENNZ_TEST)
-        # common.ods_realtime_push_df(df_kennz, ODS_PUSH_URL_KENNZ_PUBLIC)
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        for file in files_details:
+            df_details = pd.read_csv(file)
+            has_counterproposal = "Sti_Gegenvorschlag_Anz" in df_details.columns
+            apply_details_vote_consistency_rules(df_details, has_counterproposal=has_counterproposal)
+            privacy_warnings.extend(detect_physical_urne_warnings(df_details))
+            tmp_file = os.path.join(tmp_dir, os.path.basename(file))
+            df_details.to_csv(tmp_file, index=False)
+            common.upload_ftp(tmp_file, remote_path=FTP_DIR_DETAILS_TEST)
+        for file in files_kennz:
+            df_kennz = pd.read_csv(file)
+            has_counterproposal = "Sti_Gegenvorschlag_Anz" in df_kennz.columns
+            apply_kennzahlen_vote_consistency_rules(df_kennz, has_counterproposal=has_counterproposal)
+            tmp_file = os.path.join(tmp_dir, os.path.basename(file))
+            df_kennz.to_csv(tmp_file, index=False)
+            common.upload_ftp(tmp_file, remote_path=FTP_DIR_KENNZ_TEST)
     send_update_email({"updated_ods_datasets": [], "send_update_email": False, "privacy_warnings": privacy_warnings})
 
 
@@ -161,38 +168,27 @@ def make_datasets_public(active_files, what_changed):
     if len(vorlage_in_filename) == 0:
         for ods_id in ["100345", "100346"]:
             policy_changed, r = common.ods_set_general_access_policy(ods_id, False)
-            if policy_changed and ods_id not in what_changed["updated_ods_datasets"]:
-                what_changed["updated_ods_datasets"].append(ods_id)
+            if policy_changed:
+                add_updated_dataset(what_changed, ods_id)
     return what_changed
 
 
-def publish_datasets(details_changed, kennz_changed, what_changed, is_public=False):
-    if details_changed:
-        logging.info("Details have changed, pushing data to the test dataset...")
-        what_changed["updated_ods_datasets"].append("100343")
-        if is_public:
-            what_changed["updated_ods_datasets"].append("100345")
-    if kennz_changed:
-        logging.info("Kennzahlen have changed, pushing data to the test dataset...")
-        what_changed["updated_ods_datasets"].append("100344")
-        if is_public:
-            what_changed["updated_ods_datasets"].append("100346")
-    return what_changed
+def add_updated_dataset(what_changed, ods_id):
+    if ods_id not in what_changed["updated_ods_datasets"]:
+        what_changed["updated_ods_datasets"].append(ods_id)
 
 
-def calculate_and_upload(active_files):
+def calculate_and_export(active_files):
     details_abst_date, df_details, privacy_warnings = calculate_details(active_files, return_warnings=True)
-    details_export_file_name = os.path.join(
-        "data",
-        "data-processing-output",
-        f"Abstimmungen_Details_{details_abst_date}.csv",
-    )
-    details_changed = upload_ftp_if_changed(df_details, details_export_file_name)
+    details_file = os.path.join("data", "data-processing-output", f"Abstimmungen_Details_{details_abst_date}.csv")
+    print(f"Exporting to {details_file}...")
+    df_details.to_csv(details_file, index=False)
 
     kennz_abst_date, df_kennz = calculate_kennzahlen(active_files)
-    kennz_file_name = os.path.join("data", "data-processing-output", f"Abstimmungen_{kennz_abst_date}.csv")
-    kennz_changed = upload_ftp_if_changed(df_kennz, kennz_file_name)
-    return df_details, details_changed, df_kennz, kennz_changed, privacy_warnings
+    kennz_file = os.path.join("data", "data-processing-output", f"Abstimmungen_{kennz_abst_date}.csv")
+    print(f"Exporting to {kennz_file}...")
+    df_kennz.to_csv(kennz_file, index=False)
+    return details_file, kennz_file, privacy_warnings
 
 
 def have_data_files_changed(active_files):
@@ -222,13 +218,11 @@ def check_embargos(active_abst, active_active_size):
     return do_process, make_live_public
 
 
-def upload_ftp_if_changed(df, file_name):
-    print(f"Exporting to {file_name}...")
-    df.to_csv(file_name, index=False)
-    has_changed = ct.has_changed(file_name)
+def upload_ftp_if_changed(file_name, remote_path, hash_dir):
+    has_changed = ct.has_changed(file_name, hash_file_dir=hash_dir)
     if has_changed:
-        common.upload_ftp(file_name, remote_path="wahlen_abstimmungen/abstimmungen")
-        ct.update_hash_file(file_name)
+        common.upload_ftp(file_name, remote_path=remote_path)
+        ct.update_hash_file(file_name, ct.get_check_file(file_name, hash_dir))
     return has_changed
 
 

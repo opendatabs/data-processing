@@ -5,8 +5,10 @@ import re
 from collections import defaultdict, namedtuple
 from datetime import datetime
 
+import common
 import dateparser
 import pandas as pd
+from etl import FTP_DIR_DETAILS_PUBLIC, FTP_DIR_DETAILS_TEST, FTP_DIR_KENNZ_PUBLIC, FTP_DIR_KENNZ_TEST
 
 # ====== Config ======
 IN_DIR = os.path.join("data", "github_2015-2020")
@@ -856,6 +858,10 @@ def main():
         else:
             pd.DataFrame(columns=use_ken_cols).to_csv(out_ken, index=False)
         print(f"Wrote:\n  {out_det}\n  {out_ken}")
+        for remote_path in [FTP_DIR_DETAILS_TEST, FTP_DIR_DETAILS_PUBLIC]:
+            common.upload_ftp(out_det, remote_path=remote_path)
+        for remote_path in [FTP_DIR_KENNZ_TEST, FTP_DIR_KENNZ_PUBLIC]:
+            common.upload_ftp(out_ken, remote_path=remote_path)
 
 
 if __name__ == "__main__":
