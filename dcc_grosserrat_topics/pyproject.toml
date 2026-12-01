@@ -1,17 +1,17 @@
 [project]
-name = "parlamentsdienst-grosserrat-datasette"
+name = "dcc-grosserrat-topics"
 version = "0.1.0"
-description = "Add your description here"
+description = "Topics for the business items of the Grosser Rat Basel-Stadt"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "common",
+    "joblib>=1.4",
+    "numpy>=2.1",
     "pandas>=2.2.3",
-    "pdf-converter[docling-serve,pdfplumber,pymupdf,pymupdf4llm]",
+    "scikit-learn==1.9.0",
     "truststore>=0.10.4",
 ]
 
 [tool.uv.sources]
 common = { git = "https://github.com/opendatabs/common", rev = "2877e38289eb628fa7f30c4203b99f2b9ee19ad8" }
-pdf-converter = { git = "https://github.com/opendatabs/pdf_converter", rev = "fed140330770840d1f808e85d28cce6a67aa83a6" }
-

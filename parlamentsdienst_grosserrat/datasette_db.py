@@ -1,41 +1,47 @@
 import logging
+import os
 import sqlite3
 from pathlib import Path
 
 import common
 import pandas as pd
-import pdf_converter
-import truststore
+from common import change_tracking
 
-truststore.inject_into_ssl()
-
-
-def safe_converter(func, *args, **kwargs):
-    try:
-        func(*args, **kwargs)
-    except Exception as e:
-        logging.exception("Converter failed: %s (%s)", func.__name__, e)
+EXPORT_DIR = Path("data") / "export"
+DB_PATH = Path("data") / "datasette" / "GrosserRat.db"
+CHECK_DIR = os.path.join("change_tracking", "datasette")
 
 
-def main():
+def update(paths: list[str]) -> None:
+    changed = [path for path in paths if change_tracking.has_changed(path, hash_file_dir=CHECK_DIR)]
+    if DB_PATH.exists() and not changed:
+        logging.info("No export changed since the last datasette build, keeping %s", DB_PATH)
+        return
+    build(DB_PATH)
+    for path in paths:
+        change_tracking.update_hash_file(path, change_tracking.get_check_file(path, CHECK_DIR))
+
+
+def build(db_path: Path) -> None:
     logging.info("Starting build…")
-    db_path = Path("data") / "datasette" / "GrosserRat.db"
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = db_path.with_suffix(".db.part")
+    tmp_path.unlink(missing_ok=True)
 
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(tmp_path)
     conn.execute("PRAGMA foreign_keys=ON;")
     cur = conn.cursor()
 
     # ---------- Load CSVs ----------
-    df_adr_raw = pd.read_csv("data_orig/100307_gr_mitglieder.csv")
-    df_mit = pd.read_csv("data_orig/100308_gr_mitgliedschaften.csv")
-    df_int = pd.read_csv("data_orig/100309_gr_interessensbindungen.csv")
-    df_gre = pd.read_csv("data_orig/100310_gr_gremien.csv")
-    df_ges = pd.read_csv("data_orig/100311_gr_geschaefte.csv")
-    df_zuw = pd.read_csv("data_orig/100312_gr_zuweisungen.csv")
-    df_dok_full = pd.read_csv("data_orig/100313_gr_dokumente.csv")
-    df_vor = pd.read_csv("data_orig/100314_gr_vorgaenge.csv")
-    df_tag_trakt = pd.read_csv("data_orig/100348_gr_traktanden.csv")
+    df_adr_raw = pd.read_csv(EXPORT_DIR / "100307_gr_mitglieder.csv")
+    df_mit = pd.read_csv(EXPORT_DIR / "100308_gr_mitgliedschaften.csv")
+    df_int = pd.read_csv(EXPORT_DIR / "100309_gr_interessensbindungen.csv")
+    df_gre = pd.read_csv(EXPORT_DIR / "100310_gr_gremien.csv")
+    df_ges = pd.read_csv(EXPORT_DIR / "100311_gr_geschaefte.csv")
+    df_zuw = pd.read_csv(EXPORT_DIR / "100312_gr_zuweisungen.csv")
+    df_dok_full = pd.read_csv(EXPORT_DIR / "100313_gr_dokumente.csv")
+    df_vor = pd.read_csv(EXPORT_DIR / "100314_gr_vorgaenge.csv")
+    df_tag_trakt = pd.read_csv(EXPORT_DIR / "100348_gr_traktanden.csv")
     """
     df_unt = common.pandas_read_csv(
         "https://grosserrat.bs.ch/index.php?option=com_gribs&view=exporter&format=csv&chosentable=unt",
@@ -491,61 +497,5 @@ def main():
 
     conn.commit()
     conn.close()
+    tmp_path.replace(db_path)
     logging.info("Build complete.")
-
-    # ---------- Converters (guarded) ----------
-    df_dok_copy = df_dok_full.copy()
-    df_dok_copy.loc[df_dok_copy["url_dok"] == "ohne", "url_dok"] = None
-
-    for method in ["docling-serve", "pymupdf", "pymupdf4llm"]:
-        safe_converter(
-            pdf_converter.create_markdown_from_column,
-            df_dok_copy,
-            "url_dok",
-            method,
-            Path("data/markdown") / f"gr_dokumente_md_{method}.zip",
-            "dok_laufnr",
-            max_failures=3,
-            shuffle=True,
-            max_workers=1,
-        )
-    for method in ["docling-serve", "pymupdf", "pymupdf4llm"]:
-        safe_converter(
-            pdf_converter.create_markdown_from_column,
-            df_sessionen_src,
-            "url_vollprotokoll",
-            method,
-            Path("data/markdown") / f"gr_vollprotokoll_md_{method}.zip",
-            "tag1",
-            max_failures=3,
-            shuffle=True,
-            max_workers=1,
-        )
-
-    for method in ["pdfplumber", "pymupdf"]:
-        safe_converter(
-            pdf_converter.create_text_from_column,
-            df_dok_copy,
-            "url_dok",
-            method,
-            Path("data/text") / f"gr_dokumente_text_{method}.zip",
-            "dok_laufnr",
-            max_failures=3,
-            shuffle=True,
-        )
-    for method in ["pdfplumber", "pymupdf"]:
-        safe_converter(
-            pdf_converter.create_text_from_column,
-            df_sessionen_src,
-            "url_vollprotokoll",
-            method,
-            Path("data/text") / f"gr_vollprotokoll_text_{method}.zip",
-            "tag1",
-            max_failures=3,
-            shuffle=True,
-        )
-
-
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    main()

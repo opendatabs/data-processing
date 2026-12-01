@@ -10,13 +10,15 @@
     - `Embargo`: Do not make any data public before this timestamp
     - `Ignore_changes_after`: Don't do anything after this timestamp
   - If it is time to do something, the job checks if new data files have been received on the server. 
-  - If new data is found, two separate csv files are calculated and uploaded to the FTP server: 'Abstimmungen_YYYY-MM-DD.csv' and 'Abstimmungen_Details_YYYY-MM-DD.csv'
-  - The data is uploaded via the realtime push API from ODS to the test datasets:
-    - https://data.bs.ch/explore/dataset/100343/
-    - https://data.bs.ch/explore/dataset/100344/
-  - If the timestamp set in parameter `Embargo` has passed, the data is additionally pushed to the live datasets:
-    - https://data.bs.ch/explore/dataset/100345/
-    - https://data.bs.ch/explore/dataset/100346/
+  - If new data is found, two separate csv files are calculated: 'Abstimmungen_Details_YYYY-MM-DD.csv' and 'Abstimmungen_YYYY-MM-DD.csv'
+  - Changed files are uploaded to the FTP folders of the test datasets:
+    - `wahlen_abstimmungen/100343_abstimmungen_details_test` → https://data.bs.ch/explore/dataset/100343/
+    - `wahlen_abstimmungen/100344_abstimmungen_kennzahlen_test` → https://data.bs.ch/explore/dataset/100344/
+  - If the timestamp set in parameter `Embargo` has passed, the files are additionally uploaded to the FTP folders of the live datasets:
+    - `wahlen_abstimmungen/100345_abstimmungen_details` → https://data.bs.ch/explore/dataset/100345/
+    - `wahlen_abstimmungen/100346_abstimmungen_kennzahlen` → https://data.bs.ch/explore/dataset/100346/
+  - An email is sent only if at least one dataset was updated.
+- etl_archiv.py processes the archived files from 2015–2020 and uploads them to all four FTP folders.
   
 ## Manual steps to do before each Abstimmungs-Sonntag: 
 - Open `{File Server Root}\PD\PD-StatA-FST-OGD-DataExch\StatA\Wahlen-Abstimmungen\control.csv` in a text editor (do not use Excel, it might break the timestamp data format): 

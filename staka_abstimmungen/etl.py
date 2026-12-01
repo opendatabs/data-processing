@@ -3,6 +3,8 @@ import logging
 import os
 import re
 import smtplib
+import sys
+import tempfile
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -17,23 +19,118 @@ from etl_details import (
 from etl_details import (
     calculate_details,
     detect_physical_urne_warnings,
+    merge_zero_urnen,
 )
 from etl_kennzahlen import apply_vote_consistency_rules as apply_kennzahlen_vote_consistency_rules
 from etl_kennzahlen import calculate_kennzahlen
 
 load_dotenv()
 
-ODS_PUSH_URL_DETAILS_TEST = os.getenv("ODS_PUSH_URL_100343")
-ODS_PUSH_URL_KENNZ_TEST = os.getenv("ODS_PUSH_URL_100344")
-ODS_PUSH_URL_DETAILS_PUBLIC = os.getenv("ODS_PUSH_URL_100345")
-ODS_PUSH_URL_KENNZ_PUBLIC = os.getenv("ODS_PUSH_URL_100346")
+FTP_BASE_PATH = "wahlen_abstimmungen"
+FTP_DIR_DETAILS_TEST = f"{FTP_BASE_PATH}/100343_abstimmungen_details_test"
+FTP_DIR_KENNZ_TEST = f"{FTP_BASE_PATH}/100344_abstimmungen_kennzahlen_test"
+FTP_DIR_DETAILS_PUBLIC = f"{FTP_BASE_PATH}/100345_abstimmungen_details"
+FTP_DIR_KENNZ_PUBLIC = f"{FTP_BASE_PATH}/100346_abstimmungen_kennzahlen"
+
+HASH_DIR_TEST = os.path.join("change_tracking", "test")
+HASH_DIR_PUBLIC = os.path.join("change_tracking", "public")
+
+COLUMNS_VORLAGE = [
+    "abst_datum",
+    "abst_id",
+    "abst_titel",
+    "abst_id_titel",
+    "abst_art",
+    "gemein_id",
+    "gemein_name",
+]
+COLUMNS_RESULTS = [
+    "eingel_anz",
+    "leer_anz",
+    "unguelt_anz",
+    "guelt_anz",
+    "ja_anz",
+    "nein_anz",
+    "anteil_ja_stimmen",
+    "abst_typ",
+    "gege_ja_anz",
+    "gege_nein_anz",
+    "sti_initiative_anz",
+    "sti_gegenvorschlag_anz",
+    "gege_anteil_ja_stimmen",
+    "sti_anteil_init_stimmen",
+    "init_oga_anz",
+    "gege_oga_anz",
+    "sti_oga_anz",
+]
+COLUMNS_DETAILS = COLUMNS_VORLAGE + ["wahllok_id", "wahllok_name", "result_art", "stimmr_anz"] + COLUMNS_RESULTS
+COLUMNS_KENNZ = (
+    COLUMNS_VORLAGE
+    + [
+        "result_art",
+        "stimmber_anz",
+        "stimmber_anz_m",
+        "stimmber_anz_f",
+        "stimmr_anz",
+        "durchschn_stimmbet_pro_abst_art",
+        "durchschn_briefl_ant_pro_abst_art",
+        "anz_elektr_pro_abst_art",
+    ]
+    + COLUMNS_RESULTS
+)
 
 
-def main():
-    push_past_abstimmungen = False
-    logging.info(f"Pushing abstimmungen from the past to ods? {push_past_abstimmungen}")
-    if push_past_abstimmungen:
-        push_past_abstimmungen_to_ods()
+INTERNAL_COLUMN_NAMES = {
+    name.lower(): name
+    for name in [
+        "Abst_Datum",
+        "Abst_Titel",
+        "Wahllok_name",
+        "Guelt_Anz",
+        "Ja_Anz",
+        "Nein_Anz",
+        "Gege_Ja_Anz",
+        "Gege_Nein_Anz",
+        "Sti_Initiative_Anz",
+        "Sti_Gegenvorschlag_Anz",
+        "gege_anteil_ja_Stimmen",
+    ]
+}
+
+
+def read_csv_internal(file_name):
+    return pd.read_csv(file_name).rename(columns=lambda c: INTERNAL_COLUMN_NAMES.get(c, c))
+
+
+def standardize_columns(df, columns):
+    merged = {}
+    for col in df.columns:
+        key = col.lower()
+        merged[key] = df[col] if key not in merged else merged[key].combine_first(df[col])
+    df_std = pd.DataFrame(merged, index=df.index).reindex(columns=columns)
+    for col in df_std.columns:
+        if col.endswith(("_anz", "_id", "_anz_m", "_anz_f")) or col == "anz_elektr_pro_abst_art":
+            df_std[col] = pd.to_numeric(df_std[col], errors="coerce").round().astype("Int64")
+        elif col.startswith(("anteil_", "gege_anteil_", "sti_anteil_", "durchschn_")):
+            df_std[col] = pd.to_numeric(df_std[col], errors="coerce").astype("Float64")
+        else:
+            df_std[col] = df_std[col].astype("string")
+    id_titel = df_std["abst_id"].astype("string") + ": " + df_std["abst_titel"]
+    df_std["abst_id_titel"] = df_std["abst_id_titel"].fillna(id_titel)
+    return df_std
+
+
+def write_csv(df, file_name, columns):
+    standardize_columns(df, columns).to_csv(file_name, index=False, encoding="utf-8", sep=",")
+
+
+def main(archive=False):
+    logging.info(f"Uploading all past Abstimmungen to the FTP folders? {archive}")
+    if archive:
+        import etl_archiv
+
+        merged_urnen = etl_archiv.main()
+        push_past_abstimmungen_to_ods(merged_urnen)
         return
     logging.info("Reading control.csv...")
     df = pd.read_csv(
@@ -43,7 +140,12 @@ def main():
     )
     active_abst = df.query("Active == True").copy(deep=True)
     active_active_size = active_abst.Active.size
-    what_changed = {"updated_ods_datasets": [], "send_update_email": False, "privacy_warnings": []}
+    what_changed = {
+        "updated_ods_datasets": [],
+        "send_update_email": False,
+        "privacy_warnings": [],
+        "merged_urnen": [],
+    }
     if active_active_size == 1:
         abst_date = active_abst.Abstimmungs_datum[0]
         logging.info(f"Processing Abstimmung for date {abst_date}...")
@@ -55,22 +157,28 @@ def main():
             logging.info(f"Have the data files changed? {data_files_changed}. ")
             logging.info(f"Is it time to make live datasets public? {make_live_public}. ")
             if data_files_changed or make_live_public:
-                df_details, details_changed, df_kennz, kennz_changed, privacy_warnings = calculate_and_upload(
-                    active_files
-                )
-                common.ods_realtime_push_df(df_details, ODS_PUSH_URL_DETAILS_TEST)
-                common.ods_realtime_push_df(df_kennz, ODS_PUSH_URL_KENNZ_TEST)
-                what_changed = publish_datasets(details_changed, kennz_changed, what_changed=what_changed)
-                what_changed["privacy_warnings"].extend(privacy_warnings)
+                details_file, kennz_file, privacy_warnings, merged_urnen = calculate_and_export(active_files)
+                if upload_ftp_if_changed(details_file, FTP_DIR_DETAILS_TEST, HASH_DIR_TEST):
+                    add_updated_dataset(what_changed, "100343")
+                if upload_ftp_if_changed(kennz_file, FTP_DIR_KENNZ_TEST, HASH_DIR_TEST):
+                    add_updated_dataset(what_changed, "100344")
                 for file in active_files:
                     ct.update_hash_file(os.path.join("data", file))
 
                 if make_live_public:
                     what_changed = make_datasets_public(active_files, what_changed)
-                    common.ods_realtime_push_df(df_details, ODS_PUSH_URL_DETAILS_PUBLIC)
-                    common.ods_realtime_push_df(df_kennz, ODS_PUSH_URL_KENNZ_PUBLIC)
-                if data_files_changed or len(what_changed["privacy_warnings"]) > 0:
+                    if upload_ftp_if_changed(details_file, FTP_DIR_DETAILS_PUBLIC, HASH_DIR_PUBLIC):
+                        add_updated_dataset(what_changed, "100345")
+                    if upload_ftp_if_changed(kennz_file, FTP_DIR_KENNZ_PUBLIC, HASH_DIR_PUBLIC):
+                        add_updated_dataset(what_changed, "100346")
+                if len(what_changed["updated_ods_datasets"]) > 0:
+                    for ods_id in what_changed["updated_ods_datasets"]:
+                        common.publish_ods_dataset_by_id(ods_id)
+                    what_changed["privacy_warnings"].extend(privacy_warnings)
+                    what_changed["merged_urnen"].extend(merged_urnen)
                     send_update_email(what_changed)
+                else:
+                    logging.info("No changes in the output datasets, no email sent.")
 
     elif active_active_size == 0:
         logging.info("No active Abstimmung, nothing to do for the moment. ")
@@ -79,27 +187,47 @@ def main():
     logging.info("Job Successful!")
 
 
-def push_past_abstimmungen_to_ods():
+def push_past_abstimmungen_to_ods(merged_urnen=None):
+    merged_urnen = list(merged_urnen or [])
     path_data_processing_output = os.path.join("data", "data-processing-output")
     files_details = glob.glob(os.path.join(path_data_processing_output, "Abstimmungen_Details_??????????.csv"))
     files_details = filter_files_by_date(files_details)
     files_kennz = glob.glob(os.path.join(path_data_processing_output, "Abstimmungen_??????????.csv"))
     files_kennz = filter_files_by_date(files_kennz)
     privacy_warnings = []
-    for file in files_details:
-        df_details = pd.read_csv(file)
-        has_counterproposal = "Sti_Gegenvorschlag_Anz" in df_details.columns
-        apply_details_vote_consistency_rules(df_details, has_counterproposal=has_counterproposal)
-        privacy_warnings.extend(detect_physical_urne_warnings(df_details))
-        common.ods_realtime_push_df(df_details, ODS_PUSH_URL_DETAILS_TEST)
-        # common.ods_realtime_push_df(df_details, ODS_PUSH_URL_DETAILS_PUBLIC)
-    for file in files_kennz:
-        df_kennz = pd.read_csv(file)
-        has_counterproposal = "Sti_Gegenvorschlag_Anz" in df_kennz.columns
-        apply_kennzahlen_vote_consistency_rules(df_kennz, has_counterproposal=has_counterproposal)
-        common.ods_realtime_push_df(df_kennz, ODS_PUSH_URL_KENNZ_TEST)
-        # common.ods_realtime_push_df(df_kennz, ODS_PUSH_URL_KENNZ_PUBLIC)
-    send_update_email({"updated_ods_datasets": [], "send_update_email": False, "privacy_warnings": privacy_warnings})
+    today = datetime.now().date()
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        for file in files_details:
+            df_details = read_csv_internal(file)
+            has_counterproposal = "Sti_Gegenvorschlag_Anz" in df_details.columns
+            apply_details_vote_consistency_rules(df_details, has_counterproposal=has_counterproposal)
+            df_details = merge_zero_urnen(df_details, merged_urnen)
+            privacy_warnings.extend(detect_physical_urne_warnings(df_details))
+            tmp_file = os.path.join(tmp_dir, os.path.basename(file))
+            write_csv(df_details, tmp_file, COLUMNS_DETAILS)
+            common.upload_ftp(tmp_file, remote_path=FTP_DIR_DETAILS_TEST)
+            if parse_date_from_filename(file) < today:
+                common.upload_ftp(tmp_file, remote_path=FTP_DIR_DETAILS_PUBLIC)
+        for file in files_kennz:
+            df_kennz = read_csv_internal(file)
+            has_counterproposal = "Sti_Gegenvorschlag_Anz" in df_kennz.columns
+            apply_kennzahlen_vote_consistency_rules(df_kennz, has_counterproposal=has_counterproposal)
+            tmp_file = os.path.join(tmp_dir, os.path.basename(file))
+            write_csv(df_kennz, tmp_file, COLUMNS_KENNZ)
+            common.upload_ftp(tmp_file, remote_path=FTP_DIR_KENNZ_TEST)
+            if parse_date_from_filename(file) < today:
+                common.upload_ftp(tmp_file, remote_path=FTP_DIR_KENNZ_PUBLIC)
+    ods_ids = ["100343", "100344", "100345", "100346"]
+    for ods_id in ods_ids:
+        common.publish_ods_dataset_by_id(ods_id)
+    send_update_email(
+        {
+            "updated_ods_datasets": ods_ids,
+            "send_update_email": False,
+            "privacy_warnings": privacy_warnings,
+            "merged_urnen": merged_urnen,
+        }
+    )
 
 
 def parse_date_from_filename(filename):
@@ -117,13 +245,28 @@ def filter_files_by_date(files):
     return [file for file in files if parse_date_from_filename(file) and parse_date_from_filename(file) <= today]
 
 
+def format_count(value):
+    number = pd.to_numeric(value, errors="coerce")
+    return str(int(number)) if pd.notna(number) and float(number).is_integer() else str(value)
+
+
 def send_update_email(what_changed):
     text = ""
     if len(what_changed["updated_ods_datasets"]) > 0:
         what_changed["send_update_email"] = True
-        text += "Updated ODS Datasets: \n"
+        text += "Updated Huwise Datasets: \n"
         for ods_id in what_changed["updated_ods_datasets"]:
             text += f"- {ods_id}: https://data.bs.ch/explore/dataset/{ods_id} \n"
+    merged_urnen = what_changed.get("merged_urnen", [])
+    if len(merged_urnen) > 0:
+        text += "\nMerged polling places (physical polling place with Ja=0 or Nein=0): \n"
+        for merge in merged_urnen:
+            text += (
+                f"- {merge['Abst_Datum']} | {merge['Abst_Titel']} | {merge['Zero_Wahllok_name']} "
+                f"(Ja={format_count(merge['Ja_Anz'])}, Nein={format_count(merge['Nein_Anz'])}) "
+                f"merged with {merge['Target_Wahllok_name']} "
+                f"-> {merge['New_Wahllok_name']}\n"
+            )
     privacy_warnings = what_changed.get("privacy_warnings", [])
     if len(privacy_warnings) > 0:
         what_changed["send_update_email"] = True
@@ -137,7 +280,7 @@ def send_update_email(what_changed):
     if what_changed["send_update_email"]:
         text += "\n\nKind regards, \nYour automated Open Data Basel-Stadt Python Job"
         msg = common.email_message(
-            subject="Abstimmungen: Updates have been automatically pushed to ODS",
+            subject="Abstimmungen: Updates have been automatically pushed to Huwise",
             text=text,
         )
         host = EMAIL_SERVER
@@ -158,37 +301,32 @@ def make_datasets_public(active_files, what_changed):
         for ods_id in ["100345", "100346"]:
             policy_changed, r = common.ods_set_general_access_policy(ods_id, False)
             if policy_changed:
-                what_changed["updated_ods_datasets"].append(ods_id)
+                add_updated_dataset(what_changed, ods_id)
     return what_changed
 
 
-def publish_datasets(details_changed, kennz_changed, what_changed):
-    if kennz_changed:
-        logging.info("Kennzahlen have changed, pushing data to the test dataset...")
-        what_changed["updated_ods_datasets"].append("100343")
-    if details_changed:
-        logging.info("Details have changed, pushing data to the test dataset...")
-        what_changed["updated_ods_datasets"].append("100344")
-    return what_changed
+def add_updated_dataset(what_changed, ods_id):
+    if ods_id not in what_changed["updated_ods_datasets"]:
+        what_changed["updated_ods_datasets"].append(ods_id)
 
 
-def calculate_and_upload(active_files):
-    details_abst_date, df_details, privacy_warnings = calculate_details(active_files, return_warnings=True)
-    details_export_file_name = os.path.join(
-        "data",
-        "data-processing-output",
-        f"Abstimmungen_Details_{details_abst_date}.csv",
+def calculate_and_export(active_files):
+    details_abst_date, df_details, privacy_warnings, merged_urnen = calculate_details(
+        active_files, return_warnings=True
     )
-    details_changed = upload_ftp_if_changed(df_details, details_export_file_name)
+    details_file = os.path.join("data", "data-processing-output", f"Abstimmungen_Details_{details_abst_date}.csv")
+    print(f"Exporting to {details_file}...")
+    write_csv(df_details, details_file, COLUMNS_DETAILS)
 
     kennz_abst_date, df_kennz = calculate_kennzahlen(active_files)
-    kennz_file_name = os.path.join("data", "data-processing-output", f"Abstimmungen_{kennz_abst_date}.csv")
-    kennz_changed = upload_ftp_if_changed(df_kennz, kennz_file_name)
-    return df_details, details_changed, df_kennz, kennz_changed, privacy_warnings
+    kennz_file = os.path.join("data", "data-processing-output", f"Abstimmungen_{kennz_abst_date}.csv")
+    print(f"Exporting to {kennz_file}...")
+    write_csv(df_kennz, kennz_file, COLUMNS_KENNZ)
+    return details_file, kennz_file, privacy_warnings, merged_urnen
 
 
 def have_data_files_changed(active_files):
-    data_files_changed = True
+    data_files_changed = False
     for file in active_files:
         if ct.has_changed(os.path.join("data", file)):
             data_files_changed = True
@@ -214,12 +352,11 @@ def check_embargos(active_abst, active_active_size):
     return do_process, make_live_public
 
 
-def upload_ftp_if_changed(df, file_name):
-    print(f"Exporting to {file_name}...")
-    df.to_csv(file_name, index=False)
-    has_changed = ct.has_changed(file_name)
+def upload_ftp_if_changed(file_name, remote_path, hash_dir):
+    has_changed = ct.has_changed(file_name, hash_file_dir=hash_dir)
     if has_changed:
-        common.upload_ftp(file_name, remote_path="wahlen_abstimmungen/abstimmungen")
+        common.upload_ftp(file_name, remote_path=remote_path)
+        ct.update_hash_file(file_name, ct.get_check_file(file_name, hash_dir))
     return has_changed
 
 
@@ -236,4 +373,4 @@ def get_latest_data_files():
 
 if __name__ == "__main__":
     print(f"Executing {__file__}...")
-    main()
+    main(archive="--archive" in sys.argv)
