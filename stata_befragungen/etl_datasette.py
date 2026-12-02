@@ -10,6 +10,48 @@ import pandas as pd
 def main():
     datasets = [
         {
+            "data_file": "data/jugend/2009/Daten_Befragung_jugend_2009.csv",
+            "var_file": "data/jugend/2009/Variablen_Befragung_jugend_2009.csv",
+            "export_folder": "datasette",
+            "export_file": "Befragung_jugend_2009.db",
+            "ftp_folder": "jugend",
+        },
+        {
+            "data_file": "data/jugend/2013/Daten_Befragung_jugend_2013.csv",
+            "var_file": "data/jugend/2013/Variablen_Befragung_jugend_2013.csv",
+            "export_folder": "datasette",
+            "export_file": "Befragung_jugend_2013.db",
+            "ftp_folder": "jugend",
+        },
+        {
+            "data_file": "data/jugend/2017/Daten_Befragung_jugend_2017.csv",
+            "var_file": "data/jugend/2017/Variablen_Befragung_jugend_2017.csv",
+            "export_folder": "datasette",
+            "export_file": "Befragung_jugend_2017.db",
+            "ftp_folder": "jugend",
+        },
+        {
+            "data_file": "data/jugend/2021/Daten_Befragung_jugend_2021.csv",
+            "var_file": "data/jugend/2021/Variablen_Befragung_jugend_2021.csv",
+            "export_folder": "datasette",
+            "export_file": "Befragung_jugend_2021.db",
+            "ftp_folder": "jugend",
+        },
+        {
+            "data_file": "data/jugend/2025/Daten_Befragung_jugend_2025.csv",
+            "var_file": "data/jugend/2025/Variablen_Befragung_jugend_2025.csv",
+            "export_folder": "datasette",
+            "export_file": "Befragung_jugend_2025.db",
+            "ftp_folder": "jugend",
+        },
+        {
+            "data_file": "data/jugend/alle_jahre/Daten_Befragung_jugend_alle_jahre.csv",
+            "var_file": "data/jugend/alle_jahre/Variablen_Befragung_jugend_alle_jahre.csv",
+            "export_folder": "datasette",
+            "export_file": "Befragung_jugend_alle_jahre.db",
+            "ftp_folder": "jugend",
+        },
+        {
             "data_file": "data/55plus/2023/Daten_Befragung_55_plus_2023.csv",
             "var_file": "data/55plus/2023/Variablen_Befragung_55_plus_2023.csv",
             "export_folder": "datasette",
