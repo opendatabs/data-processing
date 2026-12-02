@@ -37,7 +37,7 @@ COLUMNS_OF_INTEREST_EVENTLISTE = [
     "ticketintegration",
     "bemerkung",
     "info_text_html",
-    "extrazug_info_html",
+    "extrazug_text_html",
 ]
 
 FTP_FOLDER = "kapo/eventverkehr_st.jakob"
@@ -353,7 +353,7 @@ def process_data():
     df_eventliste["Info_Text_HTML"] = df_eventliste["Info_Text"].apply(
         lambda x: markdown.markdown(x, extensions=["nl2br", NewTabExtension()]) if pd.notna(x) else x
     )
-    df_eventliste["Extrazug_Info_HTML"] = df_eventliste["Extrazug_Info"].apply(
+    df_eventliste["Extrazug_Text_HTML"] = df_eventliste["Extrazug_Text"].apply(
         lambda x: markdown.markdown(x, extensions=["nl2br", NewTabExtension()]) if pd.notna(x) else x
     )
     # Read the Sheet with the "Anreiseempfehlung" data
