@@ -374,6 +374,12 @@ def process_data():
     )
     df_erwartete_besucherzahl = pd.read_excel(file_path, sheet_name="Erwartete_Besucherzahl")
     df_erwartete_besucherzahl = df_erwartete_besucherzahl[["Datum", "Kategorie"]]
+    df_texte_indikatoren = pd.read_excel(file_path, sheet_name="Texte_Indikatoren")
+    text_col = {col.lower(): col for col in df_texte_indikatoren.columns}["text"]
+    df_texte_indikatoren["Text_HTML"] = df_texte_indikatoren[text_col].apply(
+        lambda x: markdown.markdown(x, extensions=["nl2br", NewTabExtension()]) if pd.notna(x) else x
+    )
+    df_texte_indikatoren.drop(columns=[text_col], inplace=True)
     # Remove the original columns that are no longer needed
     df_anreiseempf.drop(columns=["Bilder", "Weiterfuehrende Links", "Text"], inplace=True)
     columns_by_lower = {col.lower(): col for col in df_eventliste.columns}
@@ -392,14 +398,17 @@ def process_data():
     path_anreiseempf = os.path.join("data", "anreiseempfehlung_stjakob.csv")
     path_zeitraum_info = os.path.join("data", "zeitraum_info_stjakob.csv")
     path_erwartete_besucherzahl = os.path.join("data", "erwartete_besucherzahl_stjakob.csv")
+    path_texte_indikatoren = os.path.join("data", "texte_indikatoren_stjakob.csv")
     df_eventliste.to_csv(path_eventliste, index=False)
     df_anreiseempf.to_csv(path_anreiseempf, index=False)
     df_zeitraum_info.to_csv(path_zeitraum_info, index=False)
     df_erwartete_besucherzahl.to_csv(path_erwartete_besucherzahl, index=False)
+    df_texte_indikatoren.to_csv(path_texte_indikatoren, index=False)
     common.update_ftp_and_odsp(path_eventliste, "kapo/eventverkehr_st.jakob", "100419")
     common.update_ftp_and_odsp(path_anreiseempf, "kapo/eventverkehr_st.jakob", "100429")
     common.update_ftp_and_odsp(path_zeitraum_info, "kapo/eventverkehr_st.jakob", "100464")
     common.update_ftp_and_odsp(path_erwartete_besucherzahl, "kapo/eventverkehr_st.jakob", "100418")
+    common.update_ftp_and_odsp(path_texte_indikatoren, "kapo/eventverkehr_st.jakob", "100471")
 
     # Upload PNG images to FTP
     png_dir = os.path.join(DATA_ORIG_PATH, "PNG_Anfahrtsempfehlungen")
