@@ -1,7 +1,9 @@
 import datetime
+import io
 import logging
 import os
 import re
+from zoneinfo import ZoneInfo
 
 import common
 import markdown
@@ -44,6 +46,9 @@ FTP_FOLDER = "kapo/eventverkehr_st.jakob"
 ICS_FTP_FOLDER = f"{FTP_FOLDER}/calendar"
 ICS_URL_BASE = f"https://data-bs.ch/stata/{ICS_FTP_FOLDER}/"
 ICS_LOCAL_DIR = os.path.join("data", "calendar")
+EVENTLISTE_FILENAME = "eventliste_stjakob.csv"
+EVENTLISTE_PUBLISHED_URL = f"https://data-bs.ch/stata/{FTP_FOLDER}/{EVENTLISTE_FILENAME}"
+LAST_MODIFIED_COLUMN = "LastModified"
 ICS_TZID = "Europe/Zurich"
 ICS_VTIMEZONE = [
     "BEGIN:VTIMEZONE",
@@ -343,6 +348,31 @@ def create_ics_files(df_eventliste: pd.DataFrame) -> pd.Series:
     return pd.Series(links, index=df_eventliste.index)
 
 
+def add_last_modified(df: pd.DataFrame, id_column: str) -> pd.DataFrame:
+    current = pd.read_csv(io.StringIO(df.to_csv(index=False)), dtype=str, keep_default_na=False)
+    response = common.requests_get(EVENTLISTE_PUBLISHED_URL)
+    response.raise_for_status()
+    previous = pd.read_csv(io.StringIO(response.text), dtype=str, keep_default_na=False)
+    now = datetime.datetime.now(ZoneInfo(ICS_TZID)).isoformat(timespec="seconds")
+
+    if LAST_MODIFIED_COLUMN not in previous.columns:
+        current[LAST_MODIFIED_COLUMN] = now
+        return current
+
+    previous = previous.drop_duplicates(subset=id_column, keep="last").set_index(id_column)
+    columns = list(current.columns)
+
+    def timestamp(row) -> str:
+        if row[id_column] not in previous.index:
+            return now
+        old = previous.loc[row[id_column]]
+        unchanged = all(col == id_column or (col in old.index and old[col] == row[col]) for col in columns)
+        return old[LAST_MODIFIED_COLUMN] if unchanged else now
+
+    current[LAST_MODIFIED_COLUMN] = current.apply(timestamp, axis=1)
+    return current
+
+
 def process_data():
     file_path = os.path.join(DATA_ORIG_PATH, EXCEL_FILENAME)
     if not os.path.exists(file_path):
@@ -390,11 +420,12 @@ def process_data():
     for col in (columns_by_lower["beginn"], columns_by_lower["ende"]):
         df_eventliste[col] = df_eventliste[col].apply(format_time)
     df_eventliste["ICS_Link"] = create_ics_files(df_eventliste)
+    df_eventliste = add_last_modified(df_eventliste, columns_by_lower["id"])
     df_zeitraum_info.drop(columns=["Text"], inplace=True)
 
     os.makedirs("data", exist_ok=True)
 
-    path_eventliste = os.path.join("data", "eventliste_stjakob.csv")
+    path_eventliste = os.path.join("data", EVENTLISTE_FILENAME)
     path_anreiseempf = os.path.join("data", "anreiseempfehlung_stjakob.csv")
     path_zeitraum_info = os.path.join("data", "zeitraum_info_stjakob.csv")
     path_erwartete_besucherzahl = os.path.join("data", "erwartete_besucherzahl_stjakob.csv")
