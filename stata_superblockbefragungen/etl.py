@@ -159,24 +159,44 @@ DROP_COLUMNS = {
 }
 NULLMESSUNG_YEAR = 2025
 MIN_BIRTH_YEAR = 1910
-RARE_MAX = 4
+MIN_GROUP = 4
 PARKING_MERGE = {"Gemieteter Parkplatz", "Parkplatz auf Privatgrund"}
 PARKING_MERGED = "Gemieteter Parkplatz oder Parkplatz auf Privatgrund"
+OTHER_QUARTER = "Anderes Quartier in Basel"
+NOT_BASEL = "Ich wohne nicht in Basel"
+# Merkmale, über die Nachbarn eine Antwort zuordnen könnten, und die Reihenfolge, in der sie
+# bei zu kleinen Gruppen geleert werden.
+QUASI_IDENTIFIERS = {
+    "anwohnende": (
+        {"f1": "Altersklasse", "f2": "Geschlecht", "f3": "Haushalt mit oder ohne Kinder", "f5": "Sprache"},
+        ("f1", "f5", "f3"),
+    ),
+    "nutzende": ({"f1": "Altersklasse", "f3": "Sprache", "f4": "Wohnquartier"}, ("f1", "f3", "f4")),
+}
+NOTE_SUPPRESSED = (
+    "Der Wert ist leer, wenn die Kombination aus {fields} sonst auf weniger als "
+    f"{MIN_GROUP} Personen zutreffen würde."
+)
 NOTE_AGE = (
     "Aus Datenschutzgründen ist der Jahrgang in Altersklassen zusammengefasst: Unter 30 Jahre, "
     "Zwischen 30 und 59 Jahre, Über 60 Jahre (ab 60 Jahren). Das Alter ist Befragungsjahr minus Jahrgang. "
     f"Unplausible Jahrgänge (nicht vierstellig, vor {MIN_BIRTH_YEAR} oder nach dem Befragungsjahr) sind leer."
 )
 NOTE_LANGUAGE = (
-    f"Aus Datenschutzgründen sind Sprachen mit {RARE_MAX} oder weniger Antworten unter «Andere» zusammengefasst."
+    "Aus Datenschutzgründen in drei Kategorien zusammengefasst: Schweizerdeutsch, Deutsch "
+    "(inkl. «Deutsch (Deutschland)») und Andere."
+)
+NOTE_HOUSEHOLD = (
+    "Aus Datenschutzgründen nur unterschieden nach «Haushalt mit Kindern» und «Haushalt ohne Kinder» "
+    "(Einzelperson, Lebensgemeinschaft, Wohngemeinschaft und Andere)."
 )
 NOTE_PARKING = (
     "Aus Datenschutzgründen sind «Gemieteter Parkplatz» und «Parkplatz auf Privatgrund» zu "
     f"«{PARKING_MERGED}» zusammengefasst."
 )
 NOTE_QUARTER = (
-    f"Aus Datenschutzgründen sind Quartiere in Basel mit {RARE_MAX} oder weniger Antworten unter "
-    "«Anderes Quartier in Basel» zusammengefasst."
+    "Aus Datenschutzgründen in drei Kategorien zusammengefasst: das Quartier des Superblocks, "
+    f"«{OTHER_QUARTER}» und «{NOT_BASEL}»."
 )
 
 # N/A ist im LimeSurvey-Export die Kennung für nicht gestellte Fragen.
@@ -299,44 +319,94 @@ def age_class(row: dict[str, str]) -> str:
     return "Über 60 Jahre"
 
 
-def merge_rare(rows: list[dict[str, str]], column: str, target: str, keep: tuple[str, ...] = ()) -> None:
-    counts = collections.Counter(row[column] for row in rows if row[column])
-    for row in rows:
-        value = row[column]
-        if value and value not in keep and counts[value] <= RARE_MAX:
-            row[column] = target
+def language_class(value: str) -> str:
+    if not value or value == "Schweizerdeutsch":
+        return value
+    return "Deutsch" if value.startswith("Deutsch") else "Andere"
+
+
+def quarter_class(value: str, home: str) -> str:
+    if not value or value in (home, NOT_BASEL):
+        return value
+    return OTHER_QUARTER
+
+
+def group_sizes(rows: list[dict[str, str]], truth: list[dict[str, str]], fields: tuple[str, ...]) -> list[int]:
+    """Pro publizierter Zeile: auf wie viele Befragte ihre Merkmale passen (leer passt auf alle)."""
+    return [sum(all(row[f] in ("", person[f]) for f in fields) for person in truth) for row in rows]
+
+
+def suppress_small_groups(
+    rows: list[dict[str, str]], fields: tuple[str, ...], order: tuple[str, ...]
+) -> dict[str, list[str]]:
+    """Leert Merkmale in der Reihenfolge `order`, bis jede Zeile auf mindestens MIN_GROUP Personen passt.
+
+    Gibt pro Spalte die IDs der geleerten Antworten zurück.
+    """
+    truth = [{f: row[f] for f in fields} for row in rows]
+    suppressed: dict[str, list[str]] = collections.defaultdict(list)
+    for column in order:
+        while True:
+            sizes = group_sizes(rows, truth, fields)
+            small = [row for row, size in zip(rows, sizes) if size < MIN_GROUP and row[column]]
+            if not small:
+                break
+            for row in small:
+                row[column] = ""
+                suppressed[column].append(row["id"])
+    remaining = sum(size < MIN_GROUP for size in group_sizes(rows, truth, fields))
+    if remaining:
+        raise ValueError(f"{remaining} Antworten bleiben in Gruppen unter {MIN_GROUP}")
+    return dict(suppressed)
 
 
 def anonymize(dataset: dict, columns: list[dict], rows: list[dict[str, str]]) -> list[dict]:
     group = group_of(dataset)
     drop = DROP_COLUMNS["alle"] | DROP_COLUMNS[group]
-    notes: dict[str, str] = {}
+    notes: dict[str, list[str]] = collections.defaultdict(list)
     labels: dict[str, str] = {}
 
     if group in ("anwohnende", "nutzende"):
+        language = "f5" if group == "anwohnende" else "f3"
         for row in rows:
             row["f1"] = age_class(row)
+            row[language] = language_class(row[language])
         labels["f1"] = "Altersklasse"
-        notes["f1"] = NOTE_AGE
-        language = "f5" if group == "anwohnende" else "f3"
-        merge_rare(rows, language, "Andere")
-        notes[language] = NOTE_LANGUAGE
+        notes["f1"].append(NOTE_AGE)
+        notes[language].append(NOTE_LANGUAGE)
     if group == "anwohnende":
         for row in rows:
+            if row["f2"] == "Divers":
+                row["f2"] = ""
+            if row["f3"]:
+                row["f3"] = "Haushalt mit Kindern" if row["f3"] == "Haushalt mit Kindern" else "Haushalt ohne Kinder"
             if row["f21"] in PARKING_MERGE:
                 row["f21"] = PARKING_MERGED
-        notes["f21"] = NOTE_PARKING
+        labels["f3"] = "Haushalt mit oder ohne Kinder"
+        notes["f3"].append(NOTE_HOUSEHOLD)
+        notes["f21"].append(NOTE_PARKING)
     if group == "nutzende":
-        merge_rare(rows, "f4", "Anderes Quartier in Basel", keep=("Ich wohne nicht in Basel",))
-        notes["f4"] = NOTE_QUARTER
+        for row in rows:
+            row["f4"] = quarter_class(row["f4"], perimeter_of(dataset))
+        notes["f4"].append(NOTE_QUARTER)
+    if group in QUASI_IDENTIFIERS:
+        fields, order = QUASI_IDENTIFIERS[group]
+        suppressed = suppress_small_groups(rows, tuple(fields), order)
+        for column, ids in suppressed.items():
+            logging.info("%s: %s geleert (Gruppe unter %s) bei ID %s", dataset["id"], column, MIN_GROUP, ", ".join(ids))
+            notes[column].append(NOTE_SUPPRESSED.format(fields=", ".join(fields.values())))
 
     kept = []
     for column in columns:
         name = column["technischer_name"]
         if name in drop:
             continue
-        note = " ".join(part for part in (column["anmerkung"], notes.get(name, "")) if part)
-        kept.append({**column, "anmerkung": note, "anzeigename": labels.get(name, "")})
+        note = " ".join(part for part in (column["anmerkung"], *notes.get(name, [])) if part)
+        values = {row[name] for row in rows} - {""}
+        multiple_choice = bool(column["item"]) and bool(values) and values <= {"Ja", "Nein"}
+        kept.append(
+            {**column, "anmerkung": note, "anzeigename": labels.get(name, ""), "mehrfachauswahl": multiple_choice}
+        )
     for row in rows:
         for name in drop:
             row.pop(name, None)
@@ -480,9 +550,18 @@ def label_for(variable: dict) -> tuple[str, str]:
         return variable["anzeigename"], anmerkung
     if not item:
         return LABEL_OVERRIDES.get(frage, frage), anmerkung
-    if frage.casefold().startswith(GENERIC_STEM):
-        return item, " ".join(part for part in (frage, anmerkung) if part)
-    return f"{question_heading(frage)}: {item}", " ".join(part for part in (frage, anmerkung) if part)
+    label = item if frage.casefold().startswith(GENERIC_STEM) else f"{question_heading(frage)}: {item}"
+    if variable.get("mehrfachauswahl"):
+        group = (
+            f"Teil einer Frage mit mehreren Antwortmöglichkeiten: «{frage}» "
+            f"Diese Spalte steht für die Antwortmöglichkeit «{item}». «Ja» bedeutet, dass sie gewählt wurde."
+        )
+    else:
+        group = (
+            f"Teil einer Fragegruppe mit mehreren Teilfragen, die einzeln zu beantworten waren: «{frage}» "
+            f"Diese Spalte enthält die Antwort zu «{item.rstrip('.')}»."
+        )
+    return label, " ".join(part for part in (group, anmerkung) if part)
 
 
 def field_spec(dataset: dict, variables: list[dict], texts: dict[tuple[str, str, str], tuple[str, str]]) -> list[dict]:
