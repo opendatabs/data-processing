@@ -1,3 +1,4 @@
+import ftplib
 import io
 import logging
 import os
@@ -56,7 +57,7 @@ OUTPUT_DIR = Path("data")
 FEINSTAUB_OUTPUT_FILE = OUTPUT_DIR / "100523_feinstaub_hochgeladen.csv"
 FEINSTAUB_INCREMENT_DIR = OUTPUT_DIR / "100523_feinstaub"
 FEINSTAUB_FTP_FOLDER = "aue/luft/100523_feinstaub"
-FEINSTAUB_LOOKBACK = "3d"
+FEINSTAUB_LOOKBACK = pd.Timedelta(days=3)
 FEINSTAUB_START = pd.Timestamp("2026-10-01", tz="Europe/Zurich")
 FEINSTAUB_METADATA_FILE = OUTPUT_DIR / "metadata_feinstaub.csv"
 DUST_OUTPUT_FILE = OUTPUT_DIR / "100524_staubgebundene_schadstoffe_klybeck.csv"
@@ -434,18 +435,17 @@ def _extract_feinstaub_metadata_rows(df: pd.DataFrame, device: str) -> list[dict
 def _publish_feinstaub() -> None:
     """Query Decentlab PM sensors and upload new rows to the FTP folder of dataset 100523.
 
-    Without ``FEINSTAUB_OUTPUT_FILE`` all data since ``FEINSTAUB_START`` is queried,
-    otherwise only the last ``FEINSTAUB_LOOKBACK``.
+    Decentlab returns UTC epoch milliseconds; timestamps are published in Europe/Zurich
+    with offset and whole seconds, because Huwise ignores the offset when fractional
+    seconds are present.
     """
     if not DECENTLAB_API_KEY:
         raise RuntimeError("API_KEY_DECENTLAB is not set")
 
-    start_utc = FEINSTAUB_START.tz_convert("UTC").strftime("%Y-%m-%dT%H:%M:%SZ")
+    start = _query_start(FEINSTAUB_OUTPUT_FILE, "timestamp", ",", FEINSTAUB_START, FEINSTAUB_LOOKBACK)
+    start_utc = start.strftime("%Y-%m-%dT%H:%M:%SZ")
     time_filter = f"time >= '{start_utc}'"
-    if FEINSTAUB_OUTPUT_FILE.exists():
-        time_filter += f" AND time > now() - {FEINSTAUB_LOOKBACK}"
-    else:
-        logging.info("%s not found: querying Feinstaub history since %s", FEINSTAUB_OUTPUT_FILE, start_utc)
+    logging.info("Querying Feinstaub data since %s", start_utc)
 
     transformed_frames: list[pd.DataFrame] = []
     metadata_rows: list[dict[str, Any]] = []
@@ -484,7 +484,9 @@ def _publish_feinstaub() -> None:
     if dropped:
         logging.info("Dropped %s Feinstaub rows with empty or 0.0000 %s", dropped, FEINSTAUB_PM_COLUMN)
     combined_df = combined_df.loc[~zero_or_empty & (combined_df["timestamp"] >= FEINSTAUB_START)].copy()
-    combined_df["timestamp"] = combined_df["timestamp"].dt.tz_convert("Europe/Zurich").map(lambda ts: ts.isoformat())
+    combined_df["timestamp"] = (
+        combined_df["timestamp"].dt.floor("s").dt.tz_convert("Europe/Zurich").map(lambda ts: ts.isoformat())
+    )
     combined_df = (
         combined_df.drop_duplicates(["timestamp", "standort"])
         .sort_values(["timestamp", "standort"])
@@ -510,6 +512,49 @@ def _publish_feinstaub() -> None:
     )
 
 
+def _query_start(
+    state_file: Path, column: str, sep: str, earliest: pd.Timestamp, lookback: pd.Timedelta
+) -> pd.Timestamp:
+    """Start (UTC) of the next query: ``earliest`` without ``state_file``, otherwise the
+    last uploaded timestamp or ``now - lookback``, whichever is earlier."""
+    earliest = earliest.tz_convert("UTC")
+    if not state_file.exists():
+        return earliest
+    uploaded = pd.read_csv(state_file, sep=sep, usecols=[column], dtype=str)[column]
+    last = pd.to_datetime(uploaded, format="ISO8601", utc=True).max()
+    candidate = pd.Timestamp.now(tz="UTC") - lookback
+    if pd.notna(last):
+        candidate = min(candidate, last)
+    return max(earliest, candidate)
+
+
+def _clear_ftp_folder(ftp_folder: str) -> None:
+    """Delete all files and subfolders inside ``ftp_folder`` (the folder itself stays)."""
+    ftp = ftplib.FTP(common.FTP_SERVER)
+    ftp.login(common.FTP_USER, common.FTP_PASS)
+
+    def _clear(path: str) -> None:
+        for name, facts in list(ftp.mlsd(path, facts=["type"])):
+            if name in (".", "..") or facts.get("type") in ("cdir", "pdir"):
+                continue
+            full = f"{path}/{name}"
+            if facts.get("type") == "dir":
+                _clear(full)
+                ftp.rmd(full)
+            else:
+                ftp.delete(full)
+            logging.info("Deleted %s from FTP", full)
+
+    try:
+        _clear(ftp_folder)
+    except ftplib.error_perm as error:
+        if not str(error).startswith("550"):
+            raise
+        logging.info("FTP folder %s does not exist yet", ftp_folder)
+    finally:
+        ftp.quit()
+
+
 def _upload_new_rows(
     df: pd.DataFrame,
     key_columns: list[str],
@@ -524,9 +569,12 @@ def _upload_new_rows(
 
     Huwise reads only newly added files from an FTP folder source, so every run writes
     its new rows to uniquely named files and never overwrites one. ``state_file`` keeps
-    all rows uploaded so far; it is appended after each successful upload.
+    all rows uploaded so far; it is appended after each successful upload. Without it,
+    the FTP folder is emptied first so that a full re-upload does not create duplicates.
     """
-    if state_file.exists():
+    if not state_file.exists():
+        _clear_ftp_folder(ftp_folder)
+    else:
         uploaded = pd.read_csv(state_file, sep=sep, usecols=key_columns, dtype=str)
         uploaded_keys = pd.MultiIndex.from_frame(uploaded[key_columns])
         is_new = ~pd.MultiIndex.from_frame(df[key_columns].astype(str)).isin(uploaded_keys)
@@ -608,10 +656,9 @@ def _publish_meteo() -> None:
         raise RuntimeError("AIRDB_API_KEY is not set")
 
     now = pd.Timestamp.now(tz="UTC")
-    start = pd.Timestamp(AIRDB_START)
-    if METEO_OUTPUT_FILE.exists():
-        start = max(start, now - METEO_LOOKBACK)
+    start = _query_start(METEO_OUTPUT_FILE, "messende", ";", pd.Timestamp(AIRDB_START), METEO_LOOKBACK)
     start_str, end_str = (ts.strftime("%Y-%m-%dT%H:%M:%SZ") for ts in (start, now))
+    logging.info("Querying AirDB meteo data since %s", start_str)
     series = [_fetch_airdb_series(sensor, start_str, end_str) for sensor in METEO_SENSORS]
     meteo_df = pd.concat(series, axis=1).sort_index()
     meteo_df = meteo_df.dropna(how="all")
