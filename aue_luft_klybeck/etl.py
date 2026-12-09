@@ -39,10 +39,10 @@ TEXTS_LOCAL_NAME = "Texte.xlsx"
 # Map of SharePoint file paths to the local file names we store them under.
 SHAREPOINT_FILES = {
     f"{SHAREPOINT_BASE}/Entwicklung Tabelle/ENTWURF_Auswertungstabelle_Klybeck_NEU.xlsx": SOURCE_LOCAL_NAME,
-    f"{SHAREPOINT_BASE}/Planung Messungen/Geplante_Messungen.xlsx": PLANNED_LOCAL_NAME,
-    f"{SHAREPOINT_BASE}/Planung Messungen/Koordinaten_Messstandorte_Klybeck.xlsx": COORDINATES_LOCAL_NAME,
-    f"{SHAREPOINT_BASE}/Ueberschreitungen/{EXCEEDANCE_LOCAL_NAME}": EXCEEDANCE_LOCAL_NAME,
-    f"{SHAREPOINT_BASE}/{TEXTS_LOCAL_NAME}": TEXTS_LOCAL_NAME,
+    f"{SHAREPOINT_BASE}/Dashboardinhalte/{PLANNED_LOCAL_NAME}": PLANNED_LOCAL_NAME,
+    f"{SHAREPOINT_BASE}/Dashboardinhalte/{COORDINATES_LOCAL_NAME}": COORDINATES_LOCAL_NAME,
+    f"{SHAREPOINT_BASE}/Dashboardinhalte/{EXCEEDANCE_LOCAL_NAME}": EXCEEDANCE_LOCAL_NAME,
+    f"{SHAREPOINT_BASE}/Dashboardinhalte/{TEXTS_LOCAL_NAME}": TEXTS_LOCAL_NAME,
 }
 SOURCE_FILE = DATA_ORIG_PATH / SOURCE_LOCAL_NAME
 SOURCE_SHEET = "DUMMIE-D2_Abfrage-Dashboard (2)"
@@ -57,6 +57,7 @@ FEINSTAUB_OUTPUT_FILE = OUTPUT_DIR / "100523_feinstaub_hochgeladen.csv"
 FEINSTAUB_INCREMENT_DIR = OUTPUT_DIR / "100523_feinstaub"
 FEINSTAUB_FTP_FOLDER = "aue/luft/100523_feinstaub"
 FEINSTAUB_LOOKBACK = "3d"
+FEINSTAUB_START = pd.Timestamp("2026-10-01", tz="Europe/Zurich")
 FEINSTAUB_METADATA_FILE = OUTPUT_DIR / "metadata_feinstaub.csv"
 DUST_OUTPUT_FILE = OUTPUT_DIR / "100524_staubgebundene_schadstoffe_klybeck.csv"
 VOLATILE_OUTPUT_FILE = OUTPUT_DIR / "100525_fluechtige_schadstoffe_klybeck.csv"
@@ -79,7 +80,10 @@ FEINSTAUB_PM_COLUMN = "sensirion-sps30-pm2_5"
 FEINSTAUB_COLUMNS = ["timestamp", "standort", FEINSTAUB_PM_COLUMN]
 
 # AirDB (Messnetz BS) – Meteostation Areal Klybeck (bsKYM), 10-minute values.
-METEO_OUTPUT_FILE = OUTPUT_DIR / "100532_meteo_klybeck.csv"
+METEO_OUTPUT_FILE = OUTPUT_DIR / "100532_meteo_hochgeladen.csv"
+METEO_INCREMENT_DIR = OUTPUT_DIR / "100532_meteo"
+METEO_FTP_FOLDER = "aue/luft/100532_meteo"
+METEO_LOOKBACK = pd.Timedelta(days=3)
 AIRDB_BASE_URL = "https://airdbswiss.ch/tor/api"
 AIRDB_API_KEY = os.getenv("AIRDB_API_KEY")
 AIRDB_CHANNEL_PREFIX = "BS:bsKYM:MO"
@@ -428,23 +432,20 @@ def _extract_feinstaub_metadata_rows(df: pd.DataFrame, device: str) -> list[dict
 
 
 def _publish_feinstaub() -> None:
-    """Upload only new Feinstaub rows as a new file into the FTP folder of dataset 100523.
+    """Query Decentlab PM sensors and upload new rows to the FTP folder of dataset 100523.
 
-    Huwise reads only newly added files from an FTP folder source, so every run writes
-    its new rows to a uniquely named file and never overwrites one. ``FEINSTAUB_OUTPUT_FILE``
-    keeps all rows uploaded so far and decides which rows are new. Without it, the whole
-    history is queried and uploaded once as the initial file.
+    Without ``FEINSTAUB_OUTPUT_FILE`` all data since ``FEINSTAUB_START`` is queried,
+    otherwise only the last ``FEINSTAUB_LOOKBACK``.
     """
     if not DECENTLAB_API_KEY:
         raise RuntimeError("API_KEY_DECENTLAB is not set")
 
-    uploaded_df = None
-    time_filter = ""
+    start_utc = FEINSTAUB_START.tz_convert("UTC").strftime("%Y-%m-%dT%H:%M:%SZ")
+    time_filter = f"time >= '{start_utc}'"
     if FEINSTAUB_OUTPUT_FILE.exists():
-        uploaded_df = pd.read_csv(FEINSTAUB_OUTPUT_FILE, dtype={"timestamp": str, "standort": str})
-        time_filter = f"time > now() - {FEINSTAUB_LOOKBACK}"
+        time_filter += f" AND time > now() - {FEINSTAUB_LOOKBACK}"
     else:
-        logging.info("%s not found: querying full Feinstaub history", FEINSTAUB_OUTPUT_FILE)
+        logging.info("%s not found: querying Feinstaub history since %s", FEINSTAUB_OUTPUT_FILE, start_utc)
 
     transformed_frames: list[pd.DataFrame] = []
     metadata_rows: list[dict[str, Any]] = []
@@ -482,8 +483,8 @@ def _publish_feinstaub() -> None:
     dropped = int(zero_or_empty.sum())
     if dropped:
         logging.info("Dropped %s Feinstaub rows with empty or 0.0000 %s", dropped, FEINSTAUB_PM_COLUMN)
-    combined_df = combined_df.loc[~zero_or_empty].copy()
-    combined_df["timestamp"] = combined_df["timestamp"].astype(str)
+    combined_df = combined_df.loc[~zero_or_empty & (combined_df["timestamp"] >= FEINSTAUB_START)].copy()
+    combined_df["timestamp"] = combined_df["timestamp"].dt.tz_convert("Europe/Zurich").map(lambda ts: ts.isoformat())
     combined_df = (
         combined_df.drop_duplicates(["timestamp", "standort"])
         .sort_values(["timestamp", "standort"])
@@ -496,27 +497,58 @@ def _publish_feinstaub() -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     metadata_df.to_csv(FEINSTAUB_METADATA_FILE, index=False)
 
-    if uploaded_df is None:
-        new_df = combined_df
-    else:
-        uploaded_keys = pd.MultiIndex.from_frame(uploaded_df[["timestamp", "standort"]])
-        is_new = ~pd.MultiIndex.from_frame(combined_df[["timestamp", "standort"]]).isin(uploaded_keys)
-        new_df = combined_df.loc[is_new]
-    if new_df.empty:
-        logging.info("No new Feinstaub rows since last upload")
+    months = combined_df["timestamp"].str[:7]
+    _upload_new_rows(
+        df=combined_df,
+        key_columns=["timestamp", "standort"],
+        months=months,
+        state_file=FEINSTAUB_OUTPUT_FILE,
+        local_dir=FEINSTAUB_INCREMENT_DIR,
+        ftp_folder=FEINSTAUB_FTP_FOLDER,
+        dataset_id="100523",
+        sep=",",
+    )
+
+
+def _upload_new_rows(
+    df: pd.DataFrame,
+    key_columns: list[str],
+    months: pd.Series,
+    state_file: Path,
+    local_dir: Path,
+    ftp_folder: str,
+    dataset_id: str,
+    sep: str,
+) -> None:
+    """Upload rows not yet in ``state_file`` as new files into ``<ftp_folder>/<YYYY-MM>/``.
+
+    Huwise reads only newly added files from an FTP folder source, so every run writes
+    its new rows to uniquely named files and never overwrites one. ``state_file`` keeps
+    all rows uploaded so far; it is appended after each successful upload.
+    """
+    if state_file.exists():
+        uploaded = pd.read_csv(state_file, sep=sep, usecols=key_columns, dtype=str)
+        uploaded_keys = pd.MultiIndex.from_frame(uploaded[key_columns])
+        is_new = ~pd.MultiIndex.from_frame(df[key_columns].astype(str)).isin(uploaded_keys)
+        df, months = df.loc[is_new], months.loc[is_new]
+    if df.empty:
+        logging.info("Dataset %s: no new rows since last upload", dataset_id)
         return
 
-    FEINSTAUB_INCREMENT_DIR.mkdir(parents=True, exist_ok=True)
     run_stamp = pd.Timestamp.now(tz="UTC").strftime("%Y%m%dT%H%M%SZ")
-    increment_file = FEINSTAUB_INCREMENT_DIR / f"100523_feinstaub_{run_stamp}.csv"
-    new_df.to_csv(increment_file, index=False)
-    logging.info("Wrote %s new Feinstaub rows to %s", len(new_df), increment_file)
-
-    common.ensure_ftp_dir(common.FTP_SERVER, common.FTP_USER, common.FTP_PASS, FEINSTAUB_FTP_FOLDER)
-    common.upload_ftp(str(increment_file), remote_path=FEINSTAUB_FTP_FOLDER)
-    new_df.to_csv(FEINSTAUB_OUTPUT_FILE, mode="a", header=uploaded_df is None, index=False)
-    increment_file.unlink()
-    common.publish_ods_dataset_by_id("100523")
+    common.ensure_ftp_dir(common.FTP_SERVER, common.FTP_USER, common.FTP_PASS, ftp_folder)
+    for month, part in df.groupby(months, sort=True):
+        month_dir = local_dir / month
+        month_dir.mkdir(parents=True, exist_ok=True)
+        increment_file = month_dir / f"{dataset_id}_{run_stamp}.csv"
+        part.to_csv(increment_file, sep=sep, index=False, encoding="utf-8")
+        remote_dir = f"{ftp_folder}/{month}"
+        common.ensure_ftp_dir(common.FTP_SERVER, common.FTP_USER, common.FTP_PASS, remote_dir)
+        common.upload_ftp(str(increment_file), remote_path=remote_dir)
+        part.to_csv(state_file, sep=sep, mode="a", header=not state_file.exists(), index=False, encoding="utf-8")
+        increment_file.unlink()
+        logging.info("Dataset %s: uploaded %s new rows to %s", dataset_id, len(part), remote_dir)
+    common.publish_ods_dataset_by_id(dataset_id)
 
 
 def _airdb_value_is_valid(status: str) -> bool:
@@ -567,24 +599,39 @@ def _fetch_airdb_series(sensor: str, start: str, end: str) -> pd.Series:
 
 
 def _publish_meteo() -> None:
-    """Query the Klybeck weather station from AirDB and publish the dataset."""
+    """Query the Klybeck weather station from AirDB and upload new rows to the FTP folder of 100532.
+
+    Without ``METEO_OUTPUT_FILE`` all data since ``AIRDB_START`` is queried,
+    otherwise only the last ``METEO_LOOKBACK``.
+    """
     if not AIRDB_API_KEY:
         raise RuntimeError("AIRDB_API_KEY is not set")
 
-    end = pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%dT%H:%M:%SZ")
-    series = [_fetch_airdb_series(sensor, AIRDB_START, end) for sensor in METEO_SENSORS]
+    now = pd.Timestamp.now(tz="UTC")
+    start = pd.Timestamp(AIRDB_START)
+    if METEO_OUTPUT_FILE.exists():
+        start = max(start, now - METEO_LOOKBACK)
+    start_str, end_str = (ts.strftime("%Y-%m-%dT%H:%M:%SZ") for ts in (start, now))
+    series = [_fetch_airdb_series(sensor, start_str, end_str) for sensor in METEO_SENSORS]
     meteo_df = pd.concat(series, axis=1).sort_index()
     meteo_df = meteo_df.dropna(how="all")
     meteo_df.index.name = "messende"
     meteo_df = meteo_df.reset_index()
     meteo_df.insert(0, "messbeginn", meteo_df["messende"] - pd.Timedelta(minutes=10))
+    months = meteo_df["messbeginn"].dt.tz_convert("Europe/Zurich").dt.strftime("%Y-%m")
     for column in ("messbeginn", "messende"):
         meteo_df[column] = meteo_df[column].dt.tz_convert("Europe/Zurich").map(lambda ts: ts.isoformat())
 
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    meteo_df.to_csv(METEO_OUTPUT_FILE, sep=";", index=False, encoding="utf-8")
-    logging.info("Wrote %s rows to %s", len(meteo_df), METEO_OUTPUT_FILE)
-    common.update_ftp_and_odsp(str(METEO_OUTPUT_FILE), "aue/luft/", "100532")
+    _upload_new_rows(
+        df=meteo_df,
+        key_columns=["messende"],
+        months=months,
+        state_file=METEO_OUTPUT_FILE,
+        local_dir=METEO_INCREMENT_DIR,
+        ftp_folder=METEO_FTP_FOLDER,
+        dataset_id="100532",
+        sep=";",
+    )
 
 
 def main() -> None:
