@@ -53,7 +53,10 @@ TEXTS_SOURCE_FILE = DATA_ORIG_PATH / TEXTS_LOCAL_NAME
 TEXTS_SOURCE_SHEET = "Texte"
 OUTPUT_DIR = Path("data")
 
-FEINSTAUB_OUTPUT_FILE = OUTPUT_DIR / "100523_feinstaub.csv"
+FEINSTAUB_OUTPUT_FILE = OUTPUT_DIR / "100523_feinstaub_hochgeladen.csv"
+FEINSTAUB_INCREMENT_DIR = OUTPUT_DIR / "100523_feinstaub"
+FEINSTAUB_FTP_FOLDER = "aue/luft/100523_feinstaub"
+FEINSTAUB_LOOKBACK = "3d"
 FEINSTAUB_METADATA_FILE = OUTPUT_DIR / "metadata_feinstaub.csv"
 DUST_OUTPUT_FILE = OUTPUT_DIR / "100524_staubgebundene_schadstoffe_klybeck.csv"
 VOLATILE_OUTPUT_FILE = OUTPUT_DIR / "100525_fluechtige_schadstoffe_klybeck.csv"
@@ -425,19 +428,40 @@ def _extract_feinstaub_metadata_rows(df: pd.DataFrame, device: str) -> list[dict
 
 
 def _publish_feinstaub() -> None:
-    """Query Decentlab PM sensors, write CSVs, and publish the Feinstaub dataset."""
+    """Upload only new Feinstaub rows as a new file into the FTP folder of dataset 100523.
+
+    Huwise reads only newly added files from an FTP folder source, so every run writes
+    its new rows to a uniquely named file and never overwrites one. ``FEINSTAUB_OUTPUT_FILE``
+    keeps all rows uploaded so far and decides which rows are new. Without it, the whole
+    history is queried and uploaded once as the initial file.
+    """
     if not DECENTLAB_API_KEY:
         raise RuntimeError("API_KEY_DECENTLAB is not set")
+
+    uploaded_df = None
+    time_filter = ""
+    if FEINSTAUB_OUTPUT_FILE.exists():
+        uploaded_df = pd.read_csv(FEINSTAUB_OUTPUT_FILE, dtype={"timestamp": str, "standort": str})
+        time_filter = f"time > now() - {FEINSTAUB_LOOKBACK}"
+    else:
+        logging.info("%s not found: querying full Feinstaub history", FEINSTAUB_OUTPUT_FILE)
 
     transformed_frames: list[pd.DataFrame] = []
     metadata_rows: list[dict[str, Any]] = []
 
     for device in FEINSTAUB_STANDORTE:
-        df_device = query(
-            domain=DECENTLAB_DOMAIN,
-            api_key=DECENTLAB_API_KEY,
-            device=f"/^{device}$/",
-        )
+        try:
+            df_device = query(
+                domain=DECENTLAB_DOMAIN,
+                api_key=DECENTLAB_API_KEY,
+                time_filter=time_filter,
+                device=f"/^{device}$/",
+            )
+        except ValueError as error:
+            if "No series returned" not in str(error):
+                raise
+            logging.warning("Device %s (%s): no data returned", device, FEINSTAUB_STANDORTE[device])
+            continue
         logging.info(
             "Device %s (%s): %s rows, columns: %s",
             device,
@@ -448,24 +472,51 @@ def _publish_feinstaub() -> None:
         transformed_frames.append(_transform_feinstaub_device_df(df_device, device))
         metadata_rows.extend(_extract_feinstaub_metadata_rows(df_device, device))
 
+    if not transformed_frames:
+        logging.info("No Feinstaub data returned, nothing to upload")
+        return
+
     combined_df = pd.concat(transformed_frames, ignore_index=True, sort=False)
     combined_df[FEINSTAUB_PM_COLUMN] = pd.to_numeric(combined_df[FEINSTAUB_PM_COLUMN], errors="coerce")
     zero_or_empty = combined_df[FEINSTAUB_PM_COLUMN].isna() | combined_df[FEINSTAUB_PM_COLUMN].eq(0)
     dropped = int(zero_or_empty.sum())
     if dropped:
         logging.info("Dropped %s Feinstaub rows with empty or 0.0000 %s", dropped, FEINSTAUB_PM_COLUMN)
-    combined_df = combined_df.loc[~zero_or_empty].sort_values(["timestamp", "standort"]).reset_index(drop=True)
+    combined_df = combined_df.loc[~zero_or_empty].copy()
+    combined_df["timestamp"] = combined_df["timestamp"].astype(str)
+    combined_df = (
+        combined_df.drop_duplicates(["timestamp", "standort"])
+        .sort_values(["timestamp", "standort"])
+        .reset_index(drop=True)
+    )
 
     metadata_df = pd.DataFrame(metadata_rows)
     metadata_df = metadata_df[metadata_df["column"].isin(FEINSTAUB_COLUMNS)]
     metadata_df = metadata_df.drop_duplicates().sort_values(["column", "standort"]).reset_index(drop=True)
-
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    combined_df.to_csv(FEINSTAUB_OUTPUT_FILE, index=False)
-    logging.info("Wrote %s rows to %s", len(combined_df), FEINSTAUB_OUTPUT_FILE)
     metadata_df.to_csv(FEINSTAUB_METADATA_FILE, index=False)
-    logging.info("Wrote %s metadata rows to %s", len(metadata_df), FEINSTAUB_METADATA_FILE)
-    common.update_ftp_and_odsp(str(FEINSTAUB_OUTPUT_FILE), "aue/luft/", "100523")
+
+    if uploaded_df is None:
+        new_df = combined_df
+    else:
+        uploaded_keys = pd.MultiIndex.from_frame(uploaded_df[["timestamp", "standort"]])
+        is_new = ~pd.MultiIndex.from_frame(combined_df[["timestamp", "standort"]]).isin(uploaded_keys)
+        new_df = combined_df.loc[is_new]
+    if new_df.empty:
+        logging.info("No new Feinstaub rows since last upload")
+        return
+
+    FEINSTAUB_INCREMENT_DIR.mkdir(parents=True, exist_ok=True)
+    run_stamp = pd.Timestamp.now(tz="UTC").strftime("%Y%m%dT%H%M%SZ")
+    increment_file = FEINSTAUB_INCREMENT_DIR / f"100523_feinstaub_{run_stamp}.csv"
+    new_df.to_csv(increment_file, index=False)
+    logging.info("Wrote %s new Feinstaub rows to %s", len(new_df), increment_file)
+
+    common.ensure_ftp_dir(common.FTP_SERVER, common.FTP_USER, common.FTP_PASS, FEINSTAUB_FTP_FOLDER)
+    common.upload_ftp(str(increment_file), remote_path=FEINSTAUB_FTP_FOLDER)
+    new_df.to_csv(FEINSTAUB_OUTPUT_FILE, mode="a", header=uploaded_df is None, index=False)
+    increment_file.unlink()
+    common.publish_ods_dataset_by_id("100523")
 
 
 def _airdb_value_is_valid(status: str) -> bool:
