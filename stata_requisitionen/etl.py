@@ -24,6 +24,12 @@ def main():
     df = pd.read_csv(path_to_requisitionen)
     eing = pd.read_csv(path_to_eingaenge)
 
+    df = df[df["ort_gemeinde_name"].isin(["Basel", "Riehen", "Bettingen", "Gemeinde in Basel-Stadt"])].copy()
+    df[["Ereignistyp", "EreignistypKlasse"]] = df[["Ereignistyp", "EreignistypKlasse"]].replace(
+        "Unfriedliche Demonstration", "Demonstrationen"
+    )
+    df["Ereignistyp"] = df["Ereignistyp"].replace("Drögeler/in", "Drogen")
+
     df["Einsatzzeit"] = pd.to_datetime(df["Einsatzzeit"], format="%H:%M:%S")
     start = df["Einsatzzeit"].dt.floor("h")
     end = start + pd.Timedelta(hours=1)
