@@ -1,5 +1,6 @@
 import ftplib
 import io
+import json
 import logging
 import os
 import shutil
@@ -31,7 +32,7 @@ SHAREPOINT_ROOT = "Klybeck"
 SHAREPOINT_BASE = f"{SHAREPOINT_ROOT}/Immissionsüberwachung/Dashboard_Klybeck"
 DATA_ORIG_PATH = Path("data_orig")
 
-SOURCE_LOCAL_NAME = "Tabelle_KlybeckDaten_Dashboard.xlsx"
+SOURCE_LOCAL_NAME = "Dashboard_Klybeck.xlsx"
 PLANNED_LOCAL_NAME = "Geplante_Messungen.xlsx"
 COORDINATES_LOCAL_NAME = "Koordinaten_Messstandorte_Klybeck.xlsx"
 EXCEEDANCE_LOCAL_NAME = "Gemessene_Ueberschreitungen.xlsx"
@@ -39,7 +40,7 @@ TEXTS_LOCAL_NAME = "Texte.xlsx"
 
 # Map of SharePoint file paths to the local file names we store them under.
 SHAREPOINT_FILES = {
-    f"{SHAREPOINT_BASE}/Entwicklung Tabelle/ENTWURF_Auswertungstabelle_Klybeck_NEU.xlsx": SOURCE_LOCAL_NAME,
+    f"{SHAREPOINT_BASE}/Dashboardinhalte/{SOURCE_LOCAL_NAME}": SOURCE_LOCAL_NAME,
     f"{SHAREPOINT_BASE}/Dashboardinhalte/{PLANNED_LOCAL_NAME}": PLANNED_LOCAL_NAME,
     f"{SHAREPOINT_BASE}/Dashboardinhalte/{COORDINATES_LOCAL_NAME}": COORDINATES_LOCAL_NAME,
     f"{SHAREPOINT_BASE}/Dashboardinhalte/{EXCEEDANCE_LOCAL_NAME}": EXCEEDANCE_LOCAL_NAME,
@@ -53,6 +54,15 @@ EXCEEDANCE_SOURCE_FILE = DATA_ORIG_PATH / EXCEEDANCE_LOCAL_NAME
 TEXTS_SOURCE_FILE = DATA_ORIG_PATH / TEXTS_LOCAL_NAME
 TEXTS_SOURCE_SHEET = "Texte"
 OUTPUT_DIR = Path("data")
+
+EXCEEDANCE_SHAREPOINT_URL = (
+    "https://baselstadt.sharepoint.com/:x:/r/sites/ArG-Transformations-Areale/Freigegebene%20Dokumente/"
+    "Klybeck/Immissions%C3%BCberwachung/Dashboard_Klybeck/Dashboardinhalte/Gemessene_Ueberschreitungen.xlsx"
+)
+EXCEEDANCE_NOTIFIED_FILE = OUTPUT_DIR / "ueberschreitungen_gemeldet.csv"
+EXCEEDANCE_KEY_COLUMNS = ["messbeginn", "messende", "standort", "parameter", "art"]
+ALERT_STATE_FILE = OUTPUT_DIR / "alarme_gemeldet.json"
+STALE_AFTER = pd.Timedelta(days=1)
 
 FEINSTAUB_OUTPUT_FILE = OUTPUT_DIR / "100523_feinstaub_hochgeladen.csv"
 FEINSTAUB_INCREMENT_DIR = OUTPUT_DIR / "100523_feinstaub"
@@ -681,10 +691,191 @@ def _publish_meteo() -> None:
     )
 
 
+def _send_email(subject: str, text: str) -> bool:
+    """Send an e-mail to ``EMAIL_RECEIVERS``; with LOCAL_RUN only log it. Returns True if sent."""
+    if LOCAL_RUN:
+        logging.info("LOCAL_RUN=true: not sending e-mail %r:\n%s", subject, text)
+        return False
+    common.send_email(common.email_message(subject=subject, text=text))
+    logging.info("Sent e-mail %r", subject)
+    return True
+
+
+def _load_alert_state() -> dict[str, str]:
+    if not ALERT_STATE_FILE.exists():
+        return {}
+    return json.loads(ALERT_STATE_FILE.read_text(encoding="utf-8"))
+
+
+def _save_alert_state(state: dict[str, str]) -> None:
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    ALERT_STATE_FILE.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _update_alerts(active: dict[str, str], prefix: str, subject: str, intro: str) -> None:
+    """Send one e-mail for alerts in ``active`` that were not reported yet.
+
+    ``active`` maps alert keys (starting with ``prefix``) to a description. Keys with
+    ``prefix`` that are no longer active are removed, so the next problem is reported again.
+    """
+    state = _load_alert_state()
+    resolved = [key for key in state if key.startswith(prefix) and key not in active]
+    for key in resolved:
+        logging.info("Alert resolved: %s", key)
+        del state[key]
+    new = {key: text for key, text in active.items() if key not in state}
+    if new:
+        lines = "\n".join(f"- {text}" for text in new.values())
+        text = (
+            f"{intro}\n\n{lines}\n\n"
+            "Diese Meldung wird pro Problem nur einmal verschickt. Sobald das Problem behoben ist, "
+            "wird ein erneutes Auftreten wieder gemeldet.\n\n"
+            "Freundliche Grüsse\nIhr automatisierter Open Data Basel-Stadt Python-Job (aue_luft_klybeck)"
+        )
+        if _send_email(subject, text):
+            now = pd.Timestamp.now(tz="Europe/Zurich").isoformat(timespec="seconds")
+            state.update({key: now for key in new})
+    if new or resolved:
+        _save_alert_state(state)
+
+
+def _last_timestamp(state_file: Path, column: str, sep: str, group_column: str | None = None) -> pd.Series:
+    df = pd.read_csv(state_file, sep=sep, usecols=[column] + ([group_column] if group_column else []), dtype=str)
+    df[column] = pd.to_datetime(df[column], format="ISO8601", utc=True)
+    if group_column:
+        return df.groupby(group_column)[column].max()
+    return pd.Series({"": df[column].max()})
+
+
+def _check_stale_data() -> None:
+    """Report Feinstaub sensors and the meteo station without new data for ``STALE_AFTER``."""
+    now = pd.Timestamp.now(tz="UTC")
+    active: dict[str, str] = {}
+
+    def _fmt(ts: pd.Timestamp) -> str:
+        return ts.tz_convert("Europe/Zurich").strftime("%d.%m.%Y %H:%M") if pd.notna(ts) else "unbekannt"
+
+    if FEINSTAUB_OUTPUT_FILE.exists():
+        last = _last_timestamp(FEINSTAUB_OUTPUT_FILE, "timestamp", ",", "standort")
+        for device, standort in FEINSTAUB_STANDORTE.items():
+            ts = last.get(standort, pd.NaT)
+            if pd.isna(ts) or now - ts > STALE_AFTER:
+                active[f"veraltet:feinstaub:{standort}"] = (
+                    f"Feinstaub (100523), {standort}: Decentlab-Gerät {device} "
+                    f"(Kanal {FEINSTAUB_PM_COLUMN}), letzter Wert {_fmt(ts)}"
+                )
+    if METEO_OUTPUT_FILE.exists():
+        ts = _last_timestamp(METEO_OUTPUT_FILE, "messende", ";").iloc[0]
+        if pd.isna(ts) or now - ts > STALE_AFTER:
+            active["veraltet:meteo"] = (
+                f"Meteodaten (100532), Meteostation Areal Klybeck: AirDB {AIRDB_CHANNEL_PREFIX} "
+                f"({', '.join(METEO_SENSORS)}), letzter Wert {_fmt(ts)}"
+            )
+
+    _update_alerts(
+        active,
+        prefix="veraltet:",
+        subject="Klybeck Luft: seit über einem Tag keine neuen Daten",
+        intro=(
+            "Von folgenden Quellen sind seit über einem Tag keine neuen Daten mehr eingetroffen. "
+            "Das Dashboard Klybeck zeigt für diese Messungen veraltete Werte:"
+        ),
+    )
+
+
+def _run_step(name: str, func, errors: list[str]) -> None:
+    """Run one ETL step; report a failure once by e-mail and continue with the next step."""
+    try:
+        func()
+    except Exception as error:
+        logging.exception("Step %s failed", name)
+        errors.append(name)
+        message = f"{name}: {type(error).__name__}: {str(error)[:500]}"
+        active = {f"fehler:{name}": message}
+    else:
+        active = {}
+    _update_alerts(
+        active,
+        prefix=f"fehler:{name}",
+        subject=f"Klybeck Luft: Fehler im Schritt «{name}»",
+        intro="Ein Schritt des Klybeck-Luft-ETL ist fehlgeschlagen. Die betroffenen Daten werden nicht mehr aktualisiert:",
+    )
+
+
+def _notify_new_exceedances(long_df: pd.DataFrame) -> None:
+    """E-mail warn/intervention value exceedances that were not reported yet."""
+    df = long_df.copy()
+    messwert = pd.to_numeric(df["messwert"], errors="coerce")
+    interventionswert = pd.to_numeric(df["interventionswert"], errors="coerce")
+    warnwert = pd.to_numeric(df["warnwert"], errors="coerce")
+    df["art"] = ""
+    df.loc[messwert.notna() & warnwert.notna() & (messwert >= warnwert), "art"] = "Warnwert"
+    df.loc[messwert.notna() & interventionswert.notna() & (messwert >= interventionswert), "art"] = (
+        "Interventionswert"
+    )
+    exceedances = df[df["art"] != ""]
+
+    if EXCEEDANCE_NOTIFIED_FILE.exists():
+        notified = pd.read_csv(EXCEEDANCE_NOTIFIED_FILE, sep=";", dtype=str).fillna("")
+        notified_keys = pd.MultiIndex.from_frame(notified[EXCEEDANCE_KEY_COLUMNS])
+        is_new = ~pd.MultiIndex.from_frame(exceedances[EXCEEDANCE_KEY_COLUMNS].astype(str)).isin(notified_keys)
+        exceedances = exceedances[is_new]
+    if exceedances.empty:
+        logging.info("No new exceedances to report")
+        return
+
+    exceedances = exceedances.sort_values(["art", "messbeginn", "standort", "parameter"])
+    lines = []
+    for art, group in exceedances.groupby("art", sort=False):
+        lines.append(f"{art}-Überschreitungen ({len(group)}):")
+        for row in group.itertuples():
+            limit = row.interventionswert if art == "Interventionswert" else row.warnwert
+            lines.append(
+                f"- {row.standort}, {row.parameter}, {row.messbeginn} bis {row.messende}: "
+                f"Messwert {row.messwert} {row.einheit} ({art} {limit} {row.einheit})"
+            )
+        lines.append("")
+    text = (
+        "Das Klybeck-Luft-ETL hat in Dashboard_Klybeck.xlsx neue Überschreitungen erkannt:\n\n"
+        + "\n".join(lines)
+        + "\nBitte tragen Sie die Überschreitungen mit Info und Massnahmen in der Datei "
+        f"«{EXCEEDANCE_LOCAL_NAME}» nach:\n{EXCEEDANCE_SHAREPOINT_URL}\n\n"
+        "Freundliche Grüsse\nIhr automatisierter Open Data Basel-Stadt Python-Job (aue_luft_klybeck)"
+    )
+    if _send_email("Klybeck Luft: neue Überschreitungen Warnwert/Interventionswert", text):
+        exceedances[EXCEEDANCE_KEY_COLUMNS].to_csv(
+            EXCEEDANCE_NOTIFIED_FILE,
+            sep=";",
+            mode="a",
+            header=not EXCEEDANCE_NOTIFIED_FILE.exists(),
+            index=False,
+            encoding="utf-8",
+        )
+
+
+def _read_source_sheet() -> pd.DataFrame:
+    sheet_names = pd.ExcelFile(SOURCE_FILE).sheet_names
+    if SOURCE_SHEET not in sheet_names:
+        raise ValueError(f"Sheet {SOURCE_SHEET!r} not found in {SOURCE_FILE.name}; available sheets: {sheet_names}")
+    return pd.read_excel(SOURCE_FILE, sheet_name=SOURCE_SHEET)
+
+
 def main() -> None:
     """Create and publish the Klybeck air-quality datasets."""
     logging.info("ETL job started")
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    errors: list[str] = []
+    _run_step("SharePoint-Dateien", _publish_sharepoint_datasets, errors)
+    _run_step("Feinstaub", _publish_feinstaub, errors)
+    _run_step("Meteo", _publish_meteo, errors)
+    _check_stale_data()
+    if errors:
+        raise RuntimeError(f"ETL steps failed: {', '.join(errors)}")
+    logging.info("ETL job completed")
 
+
+def _publish_sharepoint_datasets() -> None:
+    """Download the SharePoint workbooks and publish the datasets derived from them."""
     if LOCAL_RUN:
         logging.info("LOCAL_RUN=true: skipping SharePoint download, using local files in %s", DATA_ORIG_PATH)
     else:
@@ -693,9 +884,7 @@ def main() -> None:
     if not SOURCE_FILE.exists():
         raise FileNotFoundError(f"Source file not found: {SOURCE_FILE}")
 
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-
-    source_df = pd.read_excel(SOURCE_FILE, sheet_name=SOURCE_SHEET)
+    source_df = _read_source_sheet()
     long_df = _to_long_schema(source_df)
     volatile_params = PASSIVE_PARAMS.union(ACTIVE_PARAMS)
     volatile_df = long_df[long_df["parameter"].isin(volatile_params)].copy()
@@ -728,13 +917,11 @@ def main() -> None:
     dust_df.to_csv(DUST_OUTPUT_FILE, sep=";", index=False, encoding="utf-8")
     logging.info("Wrote %s rows to %s", len(dust_df), DUST_OUTPUT_FILE)
     common.update_ftp_and_odsp(str(DUST_OUTPUT_FILE), "aue/luft/", "100524")
+    _notify_new_exceedances(long_df)
     _publish_exceedances()
     _publish_planned_measurements()
     _publish_coordinates()
     _publish_texts()
-    _publish_feinstaub()
-    _publish_meteo()
-    logging.info("ETL job completed")
 
 
 if __name__ == "__main__":
