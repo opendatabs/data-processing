@@ -192,7 +192,7 @@ def main():
     df = df[columns].sort_values("erstellt_am", ascending=False)
     logging.info(f"Exporting {len(df)} reuses to {PATH_EXPORT}")
     df.to_csv(PATH_EXPORT, index=False)
-    #common.update_ftp_and_odsp(PATH_EXPORT, FTP_FOLDER, ODS_ID)
+    # common.update_ftp_and_odsp(PATH_EXPORT, FTP_FOLDER, ODS_ID)
 
 
 if __name__ == "__main__":
