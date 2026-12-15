@@ -172,11 +172,11 @@ def legal_form_code_to_name(df):
     response.raise_for_status()
     legal_forms = response.json()["data"]
     code_to_german_name = {entry["code"]: entry["name"]["de"] for entry in legal_forms}
-    df["projectFramer_company_legalForm"] = df["projectFramer_company_legalForm"].map(code_to_german_name)
-    df["buildingContractor_company_legalForm"] = df["buildingContractor_company_legalForm"].map(code_to_german_name)
-    df["delegation_buildingContractor_company_legalForm"] = df["delegation_buildingContractor_company_legalForm"].map(
-        code_to_german_name
-    )
+    for prefix in ["projectFramer", "buildingContractor", "delegation_buildingContractor"]:
+        col = f"{prefix}_company_legalForm"
+        df[col] = df[col].map(code_to_german_name)
+        no_uid = df[f"{prefix}_noUID"].astype(str).str.lower().eq("true")
+        df.loc[no_uid, col] = None
     return df
 
 
