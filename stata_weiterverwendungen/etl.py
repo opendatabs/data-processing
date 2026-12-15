@@ -16,8 +16,9 @@ PAGE_SIZE = 100  # max. limit of the Explore API
 
 
 #### TODO:
-# - add email for missing entries (uuid and title)
-# - publish as copy
+# - add email for missing entries (uuid and title); 
+#   use e.g. https://data.bs.ch/api/explore/v2.1/catalog/assets?where=uid=%22ea_53llwz%22 for more information
+
 
 #################### extract ##########################################################################################
 
@@ -91,22 +92,22 @@ def build_reuses(showcases: list[dict], datasets: dict[str, dict], related: dict
         ds_meta = [datasets.get(d["slug"], d) for d in ds_related]
         rows.append(
             {
-                "titel": a.get("title_de") or a["title"],
-                "beschreibung": a.get("description_de") or a.get("description"),
+                "title": a.get("title_de") or a["title"],
+                "description": a.get("description_de") or a.get("description"),
                 "url": absolute_url(a.get("content_link")),
-                "erstellt_am": pd.to_datetime(a["created_at"]).tz_convert("Europe/Zurich").date(),
-                "entwickler": a.get("creator_de") or a.get("creator"),
+                "created_at": pd.to_datetime(a["created_at"]).tz_convert("Europe/Zurich").date(),
+                "user_full_name": a.get("creator_de") or a.get("creator"),
                 "thumbnail": (a.get("thumbnail") or {}).get("url"),
-                "datensatz_ids": join_unique(ds_ids),
-                "titel_datensaetze": join_unique(m.get("title_de") or m.get("title") for m in ds_meta),
-                "links_datensaetze": join_unique(f"https://data.bs.ch/explore/dataset/{i}/" for i in ds_ids),
+                "dataset_id": join_unique(ds_ids),
+                "dataset_title": join_unique(m.get("title_de") or m.get("title") for m in ds_meta),
+                "link_zum_datensatz": join_unique(f"https://data.bs.ch/explore/dataset/{i}/" for i in ds_ids),
                 # union of all themes of the datasets used, plus the reuse's own themes (cp_ pages have some)
-                "themen": join_unique(
+                "themes": join_unique(
                     [t for m in ds_meta for t in (m.get("themes_de") or [])] + (a.get("themes_de") or [])
                 ),
-                "publizierende_organisationen": join_unique(m.get("creator_de") or m.get("creator") for m in ds_meta),
+                "creator": join_unique(m.get("creator_de") or m.get("creator") for m in ds_meta),
                 "id": a["uid"],
-                "link_weiterverwendung": f"https://data.bs.ch/explore/assets/{a['slug']}/",
+                "reuse_link": f"https://data.bs.ch/explore/assets/{a['slug']}/",
             }
         )
     return pd.DataFrame(rows)
@@ -119,14 +120,14 @@ def add_categories(df: pd.DataFrame, df_cat: pd.DataFrame) -> pd.DataFrame:
     df = df.merge(df_cat, how="left", left_on="id", right_on="uid").drop(columns=["uid"])
 
     # TODO: write an email from this
-    missing = df.loc[df["reuse_category"].isna(), ["id", "titel"]]
+    missing = df.loc[df["reuse_category"].isna(), ["id", "title"]]
     if not missing.empty:
         logging.warning(
             f"{len(missing)} reuses without category: "
             f"{list(missing.itertuples(index=False, name=None))}"
         )
 
-    return df.rename(columns={"reuse_category": "art_der_weiterverwendung", "creator_category": "entwickler_kategorie"})
+    return df
 
 
 def main():
@@ -141,7 +142,7 @@ def main():
     df = add_categories(df, load_categories())
 
     df.to_csv(os.path.join("data", "weiterverwendungen.csv"), index=False)
-    #common.update_ftp_and_odsp(os.path.join("data", "weiterverwendungen.csv"), FTP_FOLDER, ODS_ID) # TODO: set ftp folder and ods id
+    common.update_ftp_and_odsp(os.path.join("data", "weiterverwendungen.csv"), "weiterverwendungen", "100080-copy")
 
 
 if __name__ == "__main__":
