@@ -5,6 +5,7 @@ from html import unescape
 import common
 import pandas as pd
 from dotenv import load_dotenv
+import json
 
 load_dotenv()
 
@@ -14,10 +15,9 @@ LIST_SEP = "; "
 PAGE_SIZE = 100  # max. limit of the Explore API
 
 
-### TODO:
-# - work with csv instead of excel?
-# - why does the excel have multiple lines per reuse? and do we need the columns created_at and created_at_join?
-# - work with uuid insted of title in excel?
+#### TODO:
+# - add email for missing entries (uuid and title)
+# - publish as copy
 
 #################### extract ##########################################################################################
 
@@ -62,12 +62,12 @@ def get_related_datasets(slug: str) -> list[dict]:
     return list({a["slug"]: a for a in assets}.values())
 
 '''
-read the excel file -> maybe csv instead?
+read the json file to get uid (for join), reuse_category, creator_category
 '''
 def load_categories() -> pd.DataFrame:
-    df = pd.read_excel(os.path.join("data_orig", "100091_reuses-categories.xlsx"))
-    df["title"] = df["title"].str.strip()
-    return df.groupby("title", as_index=False)[["reuse_category", "creator_category"]].first() # one reuse has multiple lines, one per dataset. but the information is the same
+    with open(os.path.join("data_orig", "100091_reuses-categories.json"), encoding="utf-8") as f:
+        entries = json.load(f)
+    return pd.DataFrame(entries, columns=["uid", "reuse_category", "creator_category"])
 
 
 ############################### transform #############################################################################
@@ -113,16 +113,19 @@ def build_reuses(showcases: list[dict], datasets: dict[str, dict], related: dict
 
 
 ''' 
-add the information from the excel file: reuse_category and creator_category
+add reuse_category and creator_category
 '''
 def add_categories(df: pd.DataFrame, df_cat: pd.DataFrame) -> pd.DataFrame:
-    df = df.merge(df_cat, how="left", left_on=df["titel"].str.strip(), right_on="title").drop(
-        columns=["key_0", "title"], errors="ignore"
-    )
+    df = df.merge(df_cat, how="left", left_on="id", right_on="uid").drop(columns=["uid"])
 
-    missing = df.loc[df["reuse_category"].isna(), "titel"].tolist()
-    if missing:
-        logging.warning(f"{len(missing)} reuses without category in {os.path.join("data_orig", "100091_reuses-categories.xlsx")}: {missing}")
+    # TODO: write an email from this
+    missing = df.loc[df["reuse_category"].isna(), ["id", "titel"]]
+    if not missing.empty:
+        logging.warning(
+            f"{len(missing)} reuses without category: "
+            f"{list(missing.itertuples(index=False, name=None))}"
+        )
+
     return df.rename(columns={"reuse_category": "art_der_weiterverwendung", "creator_category": "entwickler_kategorie"})
 
 
