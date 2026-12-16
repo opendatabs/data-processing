@@ -142,7 +142,7 @@ def main():
     df = add_categories(df, load_categories())
 
     df.to_csv(os.path.join("data", "weiterverwendungen.csv"), index=False)
-    common.update_ftp_and_odsp(os.path.join("data", "weiterverwendungen.csv"), "weiterverwendungen", "100080-copy")
+    common.update_ftp_and_odsp(os.path.join("data", "weiterverwendungen.csv"), "weiterverwendungen", "100080")
 
 
 if __name__ == "__main__":
