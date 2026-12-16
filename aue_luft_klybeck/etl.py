@@ -810,9 +810,7 @@ def _notify_new_exceedances(long_df: pd.DataFrame) -> None:
     warnwert = pd.to_numeric(df["warnwert"], errors="coerce")
     df["art"] = ""
     df.loc[messwert.notna() & warnwert.notna() & (messwert >= warnwert), "art"] = "Warnwert"
-    df.loc[messwert.notna() & interventionswert.notna() & (messwert >= interventionswert), "art"] = (
-        "Interventionswert"
-    )
+    df.loc[messwert.notna() & interventionswert.notna() & (messwert >= interventionswert), "art"] = "Interventionswert"
     exceedances = df[df["art"] != ""]
 
     if EXCEEDANCE_NOTIFIED_FILE.exists():
