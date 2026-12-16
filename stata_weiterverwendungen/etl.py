@@ -1,34 +1,35 @@
+import json
 import logging
 import os
-import re
-from html import unescape
+
 import common
 import pandas as pd
 from dotenv import load_dotenv
-import json
 
 load_dotenv()
 
 URL_ASSETS = "https://data.bs.ch/api/explore/v2.1/catalog/assets"
-URL_RELATED_SOURCES = f"https://data.bs.ch/api/portal/v1.0/related_assets/sources/{{slug}}"
+URL_RELATED_SOURCES = "https://data.bs.ch/api/portal/v1.0/related_assets/sources/{slug}"
 LIST_SEP = "; "
 PAGE_SIZE = 100  # max. limit of the Explore API
 
 
 #### TODO:
-# - add email for missing entries (uuid and title); 
+# - add email for missing entries (uuid and title);
 #   use e.g. https://data.bs.ch/api/explore/v2.1/catalog/assets?where=uid=%22ea_53llwz%22 for more information
 
 
 #################### extract ##########################################################################################
 
-'''
+"""
 used for api calls: 
 - https://data.bs.ch/api/explore/v2.1/catalog/assets?where=is_showcase: list of all showcases/reuses,
     used for Title, description, url, created and updated dates, creator, thumbnail, uid, slug, the reuse's own themes
 - https://data.bs.ch/api/explore/v2.1/catalog/assets?where=asset_type=%22ods_dataset%22: all datasets, to get related datasets
     used for german themes
-'''
+"""
+
+
 def get_assets(where: str) -> list[dict]:
     """Page through the Explore API catalog/assets endpoint."""
     results, offset = [], 0
@@ -44,9 +45,11 @@ def get_assets(where: str) -> list[dict]:
     return results
 
 
-'''
+"""
 used for api calls https://data.bs.ch/api/portal/v1.0/related_assets/sources/{slug}, once per reuse to get the related datasets
-'''
+"""
+
+
 def get_related_datasets(slug: str) -> list[dict]:
     url = URL_RELATED_SOURCES.format(slug=slug)
     params = {"limit": PAGE_SIZE, "offset": 0}
@@ -59,12 +62,15 @@ def get_related_datasets(slug: str) -> list[dict]:
             for res in page.get("results", [])
             if res["asset"].get("asset_type") == "ods_dataset" and res["asset"].get("visibility") == "domain"
         )
-        url, params = page.get("next"), None 
+        url, params = page.get("next"), None
     return list({a["slug"]: a for a in assets}.values())
 
-'''
+
+"""
 read the json file to get uid (for join), reuse_category, creator_category
-'''
+"""
+
+
 def load_categories() -> pd.DataFrame:
     with open(os.path.join("data_orig", "100091_reuses-categories.json"), encoding="utf-8") as f:
         entries = json.load(f)
@@ -73,15 +79,18 @@ def load_categories() -> pd.DataFrame:
 
 ############################### transform #############################################################################
 
+
 def join_unique(values) -> str | None:
     flat = [v for v in values if v]
     return LIST_SEP.join(dict.fromkeys(flat)) or None
+
 
 # some links in the resuses are relative like "/pages/visualisation-100215/", some are complete like "https://www.wobillig.ch/basel"
 def absolute_url(link: str | None) -> str | None:
     if link and link.startswith("/"):
         return "https://data.bs.ch" + link
     return link
+
 
 def build_reuses(showcases: list[dict], datasets: dict[str, dict], related: dict[str, list[dict]]) -> pd.DataFrame:
     rows = []
@@ -113,19 +122,18 @@ def build_reuses(showcases: list[dict], datasets: dict[str, dict], related: dict
     return pd.DataFrame(rows)
 
 
-''' 
+""" 
 add reuse_category and creator_category
-'''
+"""
+
+
 def add_categories(df: pd.DataFrame, df_cat: pd.DataFrame) -> pd.DataFrame:
     df = df.merge(df_cat, how="left", left_on="id", right_on="uid").drop(columns=["uid"])
 
     # TODO: write an email from this
     missing = df.loc[df["reuse_category"].isna(), ["id", "title"]]
     if not missing.empty:
-        logging.warning(
-            f"{len(missing)} reuses without category: "
-            f"{list(missing.itertuples(index=False, name=None))}"
-        )
+        logging.warning(f"{len(missing)} reuses without category: {list(missing.itertuples(index=False, name=None))}")
 
     return df
 
