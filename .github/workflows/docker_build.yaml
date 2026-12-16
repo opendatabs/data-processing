@@ -290,6 +290,9 @@ jobs:
             stata_statrhena:
               - 'Dockerfile'
               - 'stata_statrhena/**'
+            stata_weiterverwendungen:
+              - 'Dockerfile'
+              - 'stata_weiterverwendungen/**'
             tba_abfuhrtermine:
               - 'Dockerfile'
               - 'tba_abfuhrtermine/**'
