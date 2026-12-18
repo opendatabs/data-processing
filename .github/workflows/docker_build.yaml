@@ -71,9 +71,6 @@ jobs:
             dcc_allmend_fluesse:
               - 'Dockerfile'
               - 'dcc_allmend_fluesse/**'
-            dcc_dataspot_schemes:
-              - 'Dockerfile'
-              - 'dcc_dataspot_schemes/**'
             dcc_datenkatalog_dienststellen_onboarding:
               - 'Dockerfile'
               - 'dcc_datenkatalog_dienststellen_onboarding/**'
