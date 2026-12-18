@@ -119,6 +119,9 @@ jobs:
             gva_metadata:
               - 'Dockerfile'
               - 'gva_metadata/**'
+            hr_lohntabelle:
+              - 'Dockerfile'
+              - 'hr_lohntabelle/**'
             ibs_parkhaus_bewegungen:
               - 'Dockerfile'
               - 'ibs_parkhaus_bewegungen/**'
