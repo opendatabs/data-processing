@@ -98,9 +98,6 @@ jobs:
             ed_swisslos_sportfonds:
               - 'Dockerfile'
               - 'ed_swisslos_sportfonds/**'
-            esc_faq:
-              - 'Dockerfile'
-              - 'esc_faq/**'
             euroairport:
               - 'Dockerfile'
               - 'euroairport/**'
