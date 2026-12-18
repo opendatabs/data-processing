@@ -5,8 +5,8 @@ import smtplib
 
 import common
 import pandas as pd
-from dotenv import load_dotenv
 from common import email_message
+from dotenv import load_dotenv
 
 load_dotenv()
 
@@ -136,7 +136,7 @@ def add_categories(df: pd.DataFrame, df_cat: pd.DataFrame) -> pd.DataFrame:
     missing = df.loc[df["reuse_category"].isna(), ["id", "title"]]
     if not missing.empty:
         logging.warning(f"{len(missing)} reuses without category: {list(missing.itertuples(index=False, name=None))}")
-        text = f"There are missing reuses in StatA/Weiterverwendungen/100091_reuses-categories.json, please update.\n\n"
+        text = "There are missing reuses in StatA/Weiterverwendungen/100091_reuses-categories.json, please update.\n\n"
         text += f"{len(missing)} reuses without category: {list(missing.itertuples(index=False, name=None))}"
         msg = email_message(subject="Warning Weiterverwendungen", text=text, img=None, attachment=None)
         try:
@@ -159,7 +159,7 @@ def main():
     df = add_categories(df, load_categories())
 
     df.to_csv(os.path.join("data", "weiterverwendungen.csv"), index=False)
-    #common.update_ftp_and_odsp(os.path.join("data", "weiterverwendungen.csv"), "weiterverwendungen", "100080")
+    # common.update_ftp_and_odsp(os.path.join("data", "weiterverwendungen.csv"), "weiterverwendungen", "100080")
 
 
 if __name__ == "__main__":
