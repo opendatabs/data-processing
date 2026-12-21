@@ -5,7 +5,7 @@ description = "Summaries, search terms and quoted relations Gemma reads from the
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "docling-core[chunking]>=2.96",
+    "docling-core[chunking]>=2.110",
     "httpx>=0.28",
     "openai>=1.60",
     "pydantic>=2.10",

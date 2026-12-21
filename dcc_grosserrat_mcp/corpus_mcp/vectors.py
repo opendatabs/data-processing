@@ -1,7 +1,8 @@
 """The passage vectors in sqlite-vec, in a database of their own beside the index.
 
-A document is embedded again when its text, the model or `passages.VERSION` changes. Cutting
-runs in worker processes, embedding in batches across documents in the main process.
+A document is embedded again when its text, the model or `passages.VERSION` changes, one without
+passages also when the Docling schema changes. Cutting runs in worker processes, embedding in
+batches across documents in the main process.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import sqlite_vec
+from docling_core.types.doc.document import CURRENT_VERSION
 
 from corpus_mcp import corpus, embeddings, passages, progress
 from corpus_mcp.embeddings import OnnxEmbedder
@@ -66,6 +68,11 @@ def method(model: str) -> str:
     return f"{model} · {passages.VERSION}"
 
 
+def _empty(made_with: str) -> str:
+    """What a document without passages was cut with: a newer Docling schema may yield some."""
+    return f"{made_with} · no passages under Docling {CURRENT_VERSION}"
+
+
 def connect(path: Path) -> sqlite3.Connection:
     """Open the vector store with sqlite-vec and create what is missing. A store of another width is an error."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -89,9 +96,16 @@ def _check_width(conn: sqlite3.Connection, path: Path) -> None:
 
 
 def pending(vectors: sqlite3.Connection, index: sqlite3.Connection, model: str) -> list[Pending]:
-    """The indexed documents whose vectors are missing, or were made from other text, model or cut."""
+    """The indexed documents whose vectors are missing, or were made from other text, model, cut or schema."""
     made_with = method(model)
-    done = {row[0]: (row[1], row[2]) for row in vectors.execute("SELECT dok_laufnr, chars, method FROM embedded")}
+    empty = _empty(made_with)
+    done = {
+        number: chars
+        for number, chars, recorded, count in vectors.execute(
+            "SELECT dok_laufnr, chars, method, passages FROM embedded"
+        )
+        if recorded == (made_with if count else empty)
+    }
     rows = index.execute(
         """
         SELECT d.dok_laufnr, d.dokudatum, d.chars, d.titel_dok, COALESCE(g.titel_ges, '')
@@ -102,7 +116,7 @@ def pending(vectors: sqlite3.Connection, index: sqlite3.Connection, model: str) 
     return [
         Pending(number, date or "", chars, _title(titel_ges, titel_dok, date or ""))
         for number, date, chars, titel_dok, titel_ges in rows
-        if done.get(number) != (chars, made_with)
+        if done.get(number) != chars
     ]
 
 
@@ -123,8 +137,8 @@ def build(
     depth = 0
     for item, cut in progress.track(_cuts(root, todo), label="embedding", total=len(todo)):
         if not cut:
-            # Recorded with no passages, so the next run cuts it again only when its text changes.
-            _store(vectors, item, made_with, [], [])
+            # Recorded with no passages, so the next run cuts it again only when its text or the schema changes.
+            _store(vectors, item, _empty(made_with), [], [])
             written["skipped"] += 1
             continue
         waiting.append((item, cut))

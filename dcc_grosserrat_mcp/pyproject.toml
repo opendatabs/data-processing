@@ -5,7 +5,7 @@ description = "The database the MCP server of the Grosser Rat reads"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "docling-core[chunking]>=2.96",
+    "docling-core[chunking]>=2.110",
     "faiss-cpu>=1.12",
     "httpx>=0.28",
     "huggingface-hub>=0.27",
