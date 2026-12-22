@@ -11,6 +11,6 @@ dependencies = [
     "pydantic>=2.10",
     "pydantic-settings>=2.7",
     "python-slugify>=8.0",
-    "transformers>=4.46",
+    "transformers>=5.25.0",
     "truststore>=0.10.4",
 ]
