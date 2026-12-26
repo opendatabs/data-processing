@@ -180,7 +180,7 @@ def main():
 
     values_file_name = f"data/csv/values/parkendd-{str(datetime.now()).replace(':', '')}.csv"
     logging.info(f"Creating values file and saving as {values_file_name}...")
-    values = normalized[["published", "free", "id", "id2"]]
+    values = normalized[["published", "free", "id", "id2", "status"]]
     values.to_csv(values_file_name, index=False)
     folder = datetime.now().strftime("%Y-%m")
     common.ensure_ftp_dir(FTP_SERVER, FTP_USER, FTP_PASS, f"parkendd/csv/values/{folder}")
