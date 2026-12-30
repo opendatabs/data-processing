@@ -1,7 +1,7 @@
 import logging
 from pathlib import Path
 
-import ods_utils_py as ods_utils
+import common
 import pandas as pd
 from tqdm import tqdm
 
@@ -27,7 +27,8 @@ def main():
         logging.info(f"Verarbeite {ds_id}...")
 
         try:
-            default = ods_utils.get_template_metadata(template_name="default", dataset_id=ds_id)
+            dataset_uid = common.get_ods_uid_by_id(ds_id)
+            default = common.get_ods_metadata(dataset_uid, template="default")
         except Exception as e:
             logging.warning(f"{ds_id}: Default konnte nicht geladen werden: {e}")
             missing_rows.append({"id": ds_id, "missing_field": "default", "note": f"nicht geladen: {e}"})
@@ -46,12 +47,8 @@ def main():
                 missing_rows.append({"id": ds_id, "missing_field": key, "note": "Feld fehlt oder Struktur unerwartet"})
 
         try:
-            ods_utils.set_template_metadata(
-                template_name="default",
-                payload=default,
-                dataset_id=ds_id,
-                publish=True,
-            )
+            common.set_ods_metadata(dataset_uid, default, template="default")
+            common.publish_ods_dataset(dataset_uid)
         except Exception as e:
             logging.error(f"{ds_id}: Speichern fehlgeschlagen: {e}")
             missing_rows.append({"id": ds_id, "missing_field": "save", "note": f"Fehler beim Speichern: {e}"})

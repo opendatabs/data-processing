@@ -1,7 +1,6 @@
 import logging
 
 import common
-import ods_utils_py as ods_utils
 
 # The skript modifies text in the metadata of public datasets. It requires the parameters 'new_text' and 'old_text'
 
@@ -26,40 +25,31 @@ def replace_text_in_metadata(metadata, old_text: str, new_text: str):
     return recursive_replace(metadata)
 
 
-base_url = "https://data.bs.ch/api/automation/v1.0/"
-
-
 def main():
-    ids_url = "https://data.bs.ch/api/explore/v2.1/catalog/datasets/100057/exports/json?select=dataset_identifier&limit=-1&timezone=UTC&use_labels=false&epsg=4326"
-
     logging.info("get the IDs of the records")
-    r = ods_utils.requests_get(ids_url)
+    r = common.get_ods_export(
+        "100057", "json", select="dataset_identifier", limit=-1, timezone="UTC", use_labels="false", epsg=4326
+    )
     response_data = r.json()
     ids = [id["dataset_identifier"] for id in response_data]
 
     for id in ids:
         try:
-            metadata = ods_utils.get_dataset_metadata(dataset_id=id)
+            dataset_uid = common.get_ods_uid_by_id(id)
+            metadata = common.get_ods_metadata(dataset_uid)
             if not metadata:
                 logging.info(f"No metadata found for ID {id}")
                 continue
 
             # Replace text
             new_text = "Open Data Basel-Stadt"
-            old_text = ("Fachstelle für OGD Basel-Stadt",)
+            old_text = "Fachstelle für OGD Basel-Stadt"
             updated_metadata = replace_text_in_metadata(metadata, old_text=old_text, new_text=new_text)
 
-            # Get the uid of dataset
-            dataset_uid = common.get_ods_uid_by_id(id, common.credentials)
-
             # Update the dataset ( Update + Publish)
-            r = ods_utils.requests_put(url=f"{base_url}/datasets/{dataset_uid}/metadata/", json=updated_metadata)
-            ods_utils.set_dataset_public(dataset_uid=dataset_uid)
-
-            if r.status_code == 200:
-                logging.info(f"Successfully updated: {id}")
-            else:
-                logging.info(f"Error in {id}: {r.status_code} - {r.text}")
+            common.set_ods_metadata(dataset_uid, updated_metadata)
+            common.publish_ods_dataset(dataset_uid)
+            logging.info(f"Successfully updated: {id}")
         except Exception as e:
             logging.info(f"Error in {id}: {str(e)}")
 

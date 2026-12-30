@@ -1,11 +1,8 @@
 import logging
 import os
-import time
 
-import ods_utils_py as ods_utils
+import common
 import pandas as pd
-from ods_utils_py._config import get_base_url
-from ods_utils_py.get_uid_by_id import get_uid_by_id
 from tqdm import tqdm
 
 EXCEL_PATH = "rights_to_licenses.xlsx"
@@ -19,66 +16,6 @@ RIGHTS_TO_LICENSE = {
     "NonCommercialAllowed-CommercialWithPermission-ReferenceNotRequired": "terms_ask",
     "NonCommercialAllowed-CommercialWithPermission-ReferenceRequired": "terms_by_ask",
 }
-
-
-def get_template_metadata(template_name, dataset_id=None, dataset_uid=None):
-    """
-    Holt das komplette Template (z. B. 'dcat_ap_ch') als JSON-Objekt.
-    """
-    if dataset_id is not None and dataset_uid is not None:
-        raise ValueError(f"dataset_id ({dataset_id}) and dataset_uid ({dataset_uid}) can't both be specified.")
-    if dataset_id is None and dataset_uid is None:
-        raise ValueError("dataset_id or dataset_uid have to be specified.")
-    if dataset_id is not None:
-        dataset_uid = get_uid_by_id(dataset_id)
-
-    base_url = get_base_url()
-    url = f"{base_url}/datasets/{dataset_uid}/metadata/{template_name}/"
-    r = ods_utils.requests_get(url=url)
-    r.raise_for_status()
-    return r.json()
-
-
-def wait_until_idle(uid, timeout_sec=180):
-    """
-    Wartet, bis das Dataset idle ist (oder bricht bei error/timeout ab).
-    """
-    base_url = get_base_url()
-    start = time.time()
-    while True:
-        status = ods_utils.requests_get(url=f"{base_url}/datasets/{uid}/status").json().get("status")
-        if status == "idle":
-            return
-        if status == "error":
-            logging.info(f"{uid}: Dataset im Fehlerzustand - übersprungen.")
-            return
-        if time.time() - start > timeout_sec:
-            logging.warning(f"{uid}: Timeout beim Warten auf 'idle'. Fahre fort.")
-            return
-        time.sleep(3)
-
-
-def set_template_metadata(template_name, template_payload, dataset_id=None, dataset_uid=None, publish=True):
-    """
-    Schreibt das komplette Template (PUT auf /metadata/{template_name}/).
-    ACHTUNG: Felder, die im Payload fehlen, können serverseitig gelöscht werden.
-    Deshalb Template vorher lesen, gezielt ändern, dann vollständig zurückschicken.
-    """
-    if dataset_id is not None and dataset_uid is not None:
-        raise ValueError(f"dataset_id ({dataset_id}) and dataset_uid ({dataset_uid}) can't both be specified.")
-    if dataset_id is None and dataset_uid is None:
-        raise ValueError("dataset_id or dataset_uid have to be specified.")
-    if dataset_id is not None:
-        dataset_uid = get_uid_by_id(dataset_id)
-
-    base_url = get_base_url()
-    wait_until_idle(dataset_uid)
-    url = f"{base_url}/datasets/{dataset_uid}/metadata/{template_name}/"
-    r = ods_utils.requests_put(url=url, json=template_payload)
-    r.raise_for_status()
-
-    if publish:
-        ods_utils.set_dataset_public(dataset_uid=dataset_uid)
 
 
 def pick_visible_rights(dcat_ap_ch):
@@ -105,7 +42,7 @@ def pick_visible_rights(dcat_ap_ch):
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
 
-    ids = ods_utils.get_all_dataset_ids()
+    ids = common.get_ods_dataset_ids()
     # Testlauf: nur bestimmte IDs
     # ids = ['100366']
     logging.info(f"{len(ids)} IDs geladen.")
@@ -116,7 +53,8 @@ def main():
 
         # 1) komplettes Template laden
         try:
-            template = get_template_metadata(TEMPLATE_NAME, dataset_id=ds_id)
+            dataset_uid = common.get_ods_uid_by_id(ds_id)
+            template = common.get_ods_metadata(dataset_uid, template=TEMPLATE_NAME)
         except Exception as e:
             logging.warning(f"{ds_id}: Template konnte nicht geladen werden: {e}")
             rows.append({"id": ds_id, "Rechte": None, "License": None})
@@ -146,7 +84,8 @@ def main():
 
             # 5) Template zurückschreiben
             try:
-                set_template_metadata(TEMPLATE_NAME, template_payload=template, dataset_id=ds_id, publish=True)
+                common.set_ods_metadata(dataset_uid, template, template=TEMPLATE_NAME)
+                common.publish_ods_dataset(dataset_uid)
             except Exception as e:
                 logging.info(f"[{ds_id}] Fehler beim Speichern des Templates: {e}")
         else:

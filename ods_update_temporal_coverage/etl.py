@@ -15,12 +15,30 @@ import logging
 import os
 from datetime import datetime
 from typing import Any, Dict, Optional
+from zoneinfo import ZoneInfo
 
-import ods_utils_py as ods_utils
+import common
 import pandas as pd
 import requests.exceptions
 from dateutil.relativedelta import relativedelta
-from ods_utils_py import _requests_utils
+
+
+def _to_utc_timestamp(date: str) -> str:
+    """Convert midnight in Zurich of the given date (YYYY-MM-DD) to a UTC timestamp, as expected by ODS."""
+    zurich_midnight = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=ZoneInfo("Europe/Zurich"))
+    return zurich_midnight.astimezone(ZoneInfo("UTC")).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def update_dcat_fields(dataset_uid: str, values: Dict[str, str]) -> None:
+    """Set the given fields in the dcat metadata template, overriding remote (harvested) values. Does not publish."""
+    metadata = common.get_ods_metadata(dataset_uid)
+    dcat = metadata.setdefault("dcat", {})
+    for field_name, value in values.items():
+        field = dcat.setdefault(field_name, {})
+        field.setdefault("remote_value", None)
+        field["override_remote_value"] = True
+        field["value"] = value
+    common.set_ods_metadata(dataset_uid, metadata)
 
 
 def _parse_date(date: str, is_min_date: bool) -> Optional[datetime]:
@@ -89,8 +107,7 @@ def get_dataset_date_range(dataset_id: str) -> (str, str, Dict[str, Any]):
         "status": "No suitable fields found",
     }
 
-    r = _requests_utils.requests_get(url=f"{base_url}/catalog/datasets/{dataset_id}")
-    r.raise_for_status()
+    r = common.requests_get(url=f"{base_url}/catalog/datasets/{dataset_id}")
 
     data_fields = r.json().get("fields")
     if data_fields is None:
@@ -141,11 +158,8 @@ def get_dataset_date_range(dataset_id: str) -> (str, str, Dict[str, Any]):
     for column_name in relevant_column_names:
         link_for_min = f"{base_url}/catalog/datasets/{dataset_id}/records?select={column_name}&order_by={column_name}%20ASC&limit=1"
         link_for_max = f"{base_url}/catalog/datasets/{dataset_id}/records?select={column_name}&order_by={column_name}%20DESC&limit=1"
-        r_min = _requests_utils.requests_get(url=link_for_min)
-        r_min.raise_for_status()
-
-        r_max = _requests_utils.requests_get(url=link_for_max)
-        r_max.raise_for_status()
+        r_min = common.requests_get(url=link_for_min)
+        r_max = common.requests_get(url=link_for_max)
 
         try:
             min_date = r_min.json().get("results", {})[0][column_name]
@@ -200,11 +214,13 @@ def main():
         ]
     )
 
-    all_dataset_ids: [str] = ods_utils.get_all_dataset_ids(include_restricted=False)
+    all_dataset_ids = common.get_ods_dataset_ids(include_restricted=False)
 
     for counter, dataset_id in enumerate(all_dataset_ids, start=1):
         logging.info(f"Processing dataset [{counter}/{len(all_dataset_ids)}]: {dataset_id}")
-        dataset_title = ods_utils.get_dataset_title(dataset_id=dataset_id)
+        dataset_uid = common.get_ods_uid_by_id(dataset_id)
+        metadata = common.get_ods_metadata(dataset_uid)
+        dataset_title = metadata.get("default", {}).get("title", {}).get("value")
 
         logging.info(f"Trying to retrieve oldest and newest date in the dataset {dataset_id}")
         try:
@@ -235,7 +251,7 @@ def main():
         # IMPORTANT: For checking whether a date has changed, we use the date that is written into the "temporal period"
         # field. When this field is not available, used, or updated anymore, we have to change how this works!
 
-        currently_set_dates = ods_utils.get_dataset_metadata_temporal_period(dataset_id=dataset_id)
+        currently_set_dates = metadata.get("dcat", {}).get("temporal", {}).get("value")
         if not currently_set_dates or "/" not in currently_set_dates:
             min_return_value = None
             max_return_value = None
@@ -267,31 +283,21 @@ def main():
             else:
                 logging.info(f"Temporal coverage end date is {max_date} and does NOT need to be updated.")
 
-            # ISO 8601 standard for date ranges is "YYYY-MM-DD/YYYY-MM-DD"; we implement this here
             if should_update_min_date or should_update_max_date:
-                ods_utils.set_dataset_metadata_temporal_period(
-                    temporal_period=f"{min_date}/{max_date}",
-                    dataset_id=dataset_id,
-                    publish=False,
-                )
-                logging.info(f"Update temporal period from {currently_set_dates} to {min_date}/{max_date}")
+                # ISO 8601 standard for date ranges is "YYYY-MM-DD/YYYY-MM-DD"; we implement this here
+                values = {"temporal": f"{min_date}/{max_date}"}
+                if should_update_min_date:
+                    values["temporal_coverage_start"] = _to_utc_timestamp(min_date)
+                if should_update_max_date:
+                    values["temporal_coverage_end"] = _to_utc_timestamp(max_date)
 
-            if should_update_min_date:
-                ods_utils.set_dataset_metadata_temporal_coverage_start_date(
-                    temporal_coverage_start_date=min_date,
-                    dataset_id=dataset_id,
-                    publish=False,
-                )
-
-            if should_update_max_date:
-                ods_utils.set_dataset_metadata_temporal_coverage_end_date(
-                    temporal_coverage_end_date=max_date,
-                    dataset_id=dataset_id,
-                    publish=False,
-                )
-
-            if should_update_min_date or should_update_max_date:
-                ods_utils.set_dataset_public(dataset_id=dataset_id, should_be_public=True)
+                try:
+                    update_dcat_fields(dataset_uid, values)
+                except RuntimeError as e:
+                    logging.error(f"Temporal coverage of dataset {dataset_id} was not updated: {e}")
+                    continue
+                logging.info(f"Updated temporal period from {currently_set_dates} to {min_date}/{max_date}")
+                common.publish_ods_dataset(dataset_uid)
 
         else:
             logging.warning(f"Skipping metadata update for dataset {dataset_id} due to missing date range.")

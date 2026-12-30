@@ -3,7 +3,7 @@ import os
 import re
 from io import StringIO
 
-import ods_utils_py as ods_utils
+import common
 import pandas as pd
 import requests
 from bs4 import BeautifulSoup
@@ -84,7 +84,6 @@ def check_url_selenium(url):
 
 def check_url(url):
     try:
-        # resp = ods_utils.requests_get(url, allow_redirects=True)
         resp = requests.get(url=url, allow_redirects=True)
         return resp.status_code
     except Exception:
@@ -92,12 +91,12 @@ def check_url(url):
 
 
 def main():
-    CSV_URL = "https://data.bs.ch/api/explore/v2.1/catalog/datasets/100055/exports/csv?delimiter=%3B&list_separator=%2C&quote_all=false&with_bom=true"
     urls_file = os.path.join(credentials.data_path, "broken_urls.xlsx")
     dataset_fetch_errors = os.path.join(credentials.data_path, "dataset_fetch_errors.xlsx")
     # Load dataset IDs from CSV
-    response = ods_utils.requests_get(CSV_URL)
-    response.raise_for_status()
+    response = common.get_ods_export(
+        "100055", "csv", delimiter=";", list_separator=",", quote_all="false", with_bom="true"
+    )
     df_csv = pd.read_csv(StringIO(response.text), delimiter=";")
     dataset_ids = df_csv["dataset_id"].tolist()
     # Collect all URLs across datasets
@@ -107,7 +106,7 @@ def main():
     errors_dataset = []
     for dataset_id in tqdm(dataset_ids, desc="Collecting URLs"):
         try:
-            data = ods_utils.get_dataset_metadata(dataset_id=dataset_id)
+            data = common.get_ods_metadata(common.get_ods_uid_by_id(dataset_id))
             datasets_checked += 1  # ✅ Count only successful fetches
         except Exception as e:
             errors_dataset.append({"dataset_id": dataset_id, "error": str(e)})

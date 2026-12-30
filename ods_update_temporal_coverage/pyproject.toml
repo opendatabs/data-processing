@@ -5,9 +5,18 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "ods-utils-py>=0.2.2",
+    "common",
     "pandas>=2.2.3",
     "python-dateutil>=2.9.0.post0",
     "requests>=2.32.3",
 ]
 
+[tool.uv]
+# Purely a precaution against unintended major upgrades; there is no known incompatibility in this job.
+constraint-dependencies = [
+    "pandas<3",
+    "numpy<3",
+]
+
+[tool.uv.sources]
+common = { git = "https://github.com/opendatabs/common", rev = "2c64cef2a6d3fdbaf9ce69a417af3460445fff82" }

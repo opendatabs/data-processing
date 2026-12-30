@@ -1,21 +1,18 @@
 import logging
 
-import ods_utils_py as ods_utils
+import common
 import pandas as pd
 from tqdm import tqdm
 
 # 1) Alle IDs in einem Request holen
-ids_url = "https://data.bs.ch/api/explore/v2.1/catalog/datasets/100057/exports/json?select=dataset_identifier&limit=-1"
-response_data = ods_utils.requests_get(ids_url).json()
-r = ods_utils.requests_get(ids_url)
-response_data = r.json()
+response_data = common.get_ods_export("100057", "json", select="dataset_identifier", limit=-1).json()
 ids = [id["dataset_identifier"] for id in response_data]
 
 # 2) Metadaten holen und references auslesen
 rows = []
 # tqdm packt einfach dein Iterable ein
 for id in tqdm(ids, desc="Lade Metadaten", unit="Datensatz"):
-    metadata = ods_utils.get_dataset_metadata(dataset_id=id)
+    metadata = common.get_ods_metadata(common.get_ods_uid_by_id(id))
     if not metadata:
         logging.info(f"No metadata found for ID {id}")
         continue

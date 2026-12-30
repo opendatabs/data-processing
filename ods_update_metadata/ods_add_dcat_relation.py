@@ -1,6 +1,6 @@
 import logging
 
-import ods_utils_py as ods_utils
+import common
 import pandas as pd
 from tqdm import tqdm
 
@@ -56,7 +56,7 @@ def hide_field(field):
 
 def main():
     # ids = ["100375"] test
-    ids = ods_utils.get_all_dataset_ids()
+    ids = common.get_ods_dataset_ids()
     logging.info(f"{len(ids)} IDs geladen.")
 
     rows = []
@@ -64,11 +64,8 @@ def main():
         logging.info(f"Verarbeite {ds_id}...")
 
         try:
-            references = ods_utils.get_template_metadata(
-                template_name="default",
-                field_name="references",
-                dataset_id=ds_id,
-            )
+            dataset_uid = common.get_ods_uid_by_id(ds_id)
+            references = common.get_ods_metadata(dataset_uid, template="default", field="references")
         except Exception as e:
             logging.warning(f"{ds_id}: references konnte nicht geladen werden: {e}")
             rows.append({"id": ds_id, "Reference": None, "Relation": None})
@@ -80,9 +77,8 @@ def main():
         if relation_value:
             payload = {"value": relation_value, "override_remote_value": True}
             try:
-                ods_utils.set_template_metadata(
-                    template_name="dcat", field_name="relation", payload=payload, dataset_id=ds_id, publish=True
-                )
+                common.set_ods_metadata(dataset_uid, payload, template="dcat", field="relation")
+                common.publish_ods_dataset(dataset_uid)
             except Exception as e:
                 logging.info(f"[{ds_id}] Fehler beim Speichern relation: {e}")
         else:
@@ -91,9 +87,8 @@ def main():
         # references unsichtbar machen
         references = hide_field(references)
         try:
-            ods_utils.set_template_metadata(
-                template_name="default", field_name="references", payload=references, dataset_id=ds_id, publish=True
-            )
+            common.set_ods_metadata(dataset_uid, references, template="default", field="references")
+            common.publish_ods_dataset(dataset_uid)
         except Exception as e:
             logging.info(f"[{ds_id}] Fehler beim Verstecken references: {e}")
 
