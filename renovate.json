@@ -13,14 +13,14 @@
   "packageRules": [
     {
       "description": "Group non-major uv/lockfile updates across the monorepo",
-      "matchManagers": ["pep621", "uv"],
+      "matchManagers": ["pep621"],
       "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
       "groupName": "uv non-major dependencies",
       "groupSlug": "uv-non-major"
     },
     {
       "description": "Keep major upgrades as separate reviewable PRs",
-      "matchManagers": ["pep621", "uv"],
+      "matchManagers": ["pep621"],
       "matchUpdateTypes": ["major"],
       "groupName": "uv major dependencies",
       "groupSlug": "uv-major"
